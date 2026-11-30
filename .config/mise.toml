@@ -1,5 +1,5 @@
 [tools]
-rust = { version = "1.99.1", components = "rustfmt,clippy" }
+rust = { version = "1.100.1", components = "rustfmt,clippy" }
 # Needed by the cef crate to build CEF's C++ wrapper.
 cmake = "4.4.5"
 ninja = "1.13.2"
