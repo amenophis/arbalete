@@ -137,6 +137,8 @@ unsafe extern "C" {
         forward: bool,
         loading: bool,
     );
+    fn arbalete_ui_paper_size(width: *mut f64, height: *mut f64);
+    fn arbalete_ui_print_pdf(path: *const c_char, title: *const c_char);
     fn arbalete_ui_captured(
         window: u32,
         base64: *const c_char,
@@ -683,6 +685,23 @@ pub fn extension_popup_closed(view: *mut std::ffi::c_void) {
 pub fn peek_closed(window: u32) {
     // SAFETY: a plain value.
     unsafe { arbalete_ui_peek_closed(window) };
+}
+
+/// The paper the print panel starts on, in inches: the one last chosen, or the default printer's.
+pub fn paper_size() -> (f64, f64) {
+    let (mut width, mut height) = (0.0, 0.0);
+    // SAFETY: two places to write to, which live through the call.
+    unsafe { arbalete_ui_paper_size(&mut width, &mut height) };
+    (width, height)
+}
+
+/// Shows the print panel, with its preview, on the PDF at `path`, which it then deletes, its job
+/// named `title`.
+pub fn print_pdf(path: &str, title: &str) {
+    let path = CString::new(path).unwrap_or_default();
+    let title = CString::new(title).unwrap_or_default();
+    // SAFETY: C strings, which the call reads before returning.
+    unsafe { arbalete_ui_print_pdf(path.as_ptr(), title.as_ptr()) };
 }
 
 /// Gives the interface a capture of the page at `frame`, in the window's points from its top left

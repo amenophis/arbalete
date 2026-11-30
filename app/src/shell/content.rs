@@ -402,6 +402,8 @@ const OPEN_LINK_NEW_SPACE: i32 = OPEN_LINK + 16;
 const OPEN_LINK_IN_SPACE: i32 = OPEN_LINK + 100;
 /// Chromium's Copy, which the menu has on selected text.
 const CHROMIUM_COPY: i32 = 113;
+/// Chromium's Print…, which prints with a preview (print.rs).
+const CHROMIUM_PRINT: i32 = 131;
 
 thread_local! {
     /// The addresses Save Link As… or Save Image As… asked to download, which ask where.
@@ -548,6 +550,12 @@ wrap_context_menu_handler! {
                 let at = InspectorAction::InspectAt(params.xcoord(), params.ycoord());
                 if let Some(tab) = browser.and_then(|browser| page_tab(browser)) {
                     show_inspector(tab, "elements", Some(at));
+                }
+                return 1;
+            }
+            if command_id == CHROMIUM_PRINT {
+                if let Some(browser) = browser {
+                    print(browser);
                 }
                 return 1;
             }

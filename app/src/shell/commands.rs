@@ -629,11 +629,7 @@ fn run_command(command: Command) {
                 close_extension_popup();
             }
         }
-        (Command::Print, Some(browser)) => {
-            if let Some(host) = browser.host() {
-                host.print();
-            }
-        }
+        (Command::Print, Some(browser)) => print(&browser),
         (_, None) => {}
     }
 }
