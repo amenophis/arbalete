@@ -100,6 +100,8 @@ fn main() {
     println!("cargo:rustc-link-lib=framework=SecurityInterface");
     // The windows and screens a site may share, and their pictures (macos/ScreenShare.swift).
     println!("cargo:rustc-link-lib=framework=ScreenCaptureKit");
+    // The print panel's preview of a page laid out in a PDF (macos/Print.swift).
+    println!("cargo:rustc-link-lib=framework=PDFKit");
     // Sparkle ships in the bundle's Frameworks. Weak, since the helpers and the tests, which
     // never update, run without it.
     println!("cargo:rustc-link-search=framework={sparkle}");
