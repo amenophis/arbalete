@@ -72,12 +72,19 @@ pub struct Keys {
     pub modifiers: u64,
 }
 
-/// A shortcut's priority unless the settings change it: Arbalete's for the shortcuts Chrome keeps
-/// from pages, like ⌘W and ⌘T, the page's for the others, like ⌘F in a document editor.
+/// A shortcut's priority unless the settings change it, as Arc's defaults: Arbalete's for the
+/// shortcuts that open, close, copy and move between tabs and windows, like ⌘W and ⌘L, the page
+/// then Arbalete on a second press for the sidebar, the toolbar, panes and developer tools, like
+/// ⌘S, and the page's for the others, like ⌘F in a document editor.
 pub fn default_priority(id: &str) -> Priority {
-    match id {
-        "closeTab" | "newTab" | "newWindow" | "newIncognito" | "reopenTab" | "performClose"
-        | "terminate" => Priority::App,
+    match id.trim_end_matches("-alt") {
+        "closeTab" | "newTab" | "newWindow" | "newIncognito" | "newLittle" | "reopenTab"
+        | "openLocation" | "copyUrl" | "copyMarkdownUrl" | "back" | "forward" | "nextTab"
+        | "previousTab" | "performClose" | "performMiniaturize" | "hide" | "terminate" => {
+            Priority::App
+        }
+        "toggleSidebar" | "toggleToolbar" | "togglePin" | "print" | "toggleFullScreen"
+        | "addPane" | "closePane" | "devTools" | "inspectElements" | "viewSource" => Priority::Both,
         _ => Priority::Websites,
     }
 }
@@ -141,6 +148,14 @@ pub fn load(path: &Path) -> Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gives_shortcuts_arcs_default_priorities() {
+        assert_eq!(default_priority("openLocation"), Priority::App);
+        assert_eq!(default_priority("toggleSidebar"), Priority::Both);
+        assert_eq!(default_priority("devTools-alt"), Priority::Both);
+        assert_eq!(default_priority("find"), Priority::Websites);
+    }
 
     #[test]
     fn keeps_the_settings_and_defaults_what_is_missing() {
