@@ -442,7 +442,7 @@ pub(super) fn wake_page(tab: NodeId) {
         let live = pages.get_mut(&tab)?;
         live.hidden_since = None;
         // Media paused while its page shows has no player once the page is left.
-        live.played = live.frames.values().any(|media| media.audible);
+        live.played = live.frames.values().any(|media| media.content);
         Some((std::mem::take(&mut live.frozen), live.browser.host()))
     });
     UNLOADED.with_borrow_mut(|unloaded| unloaded.remove(&tab));

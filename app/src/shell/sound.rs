@@ -22,17 +22,24 @@ const WATCH_SOUND: &str = r#"(() => {
     // whether its Web Audio plays to the speakers.
     const detached = new Set();
     let webAudio = false;
-    const tell = (audible) => {
+    const tell = (audible, content) => {
         if ((!audible && told === null) || typeof __arbaleteSound !== "function") return;
         const metadata = navigator.mediaSession?.metadata;
-        const said = JSON.stringify({ frame, audible, title: metadata?.title || null,
+        const said = JSON.stringify({ frame, audible, content, title: metadata?.title || null,
             artist: metadata?.artist || null, artwork: metadata?.artwork?.at(-1)?.src || null });
         if (said === told) return;
         told = said;
         __arbaleteSound(said);
     };
-    const check = () => tell(webAudio || [...document.querySelectorAll("video, audio"), ...detached]
-        .some((media) => !media.paused && !media.ended && !media.muted && media.volume > 0));
+    // Content, worth a player, is what Chromium's Media Session holds: a media element playing
+    // with sound for 5 seconds or more, not a short sound, a call's stream or Web Audio.
+    const check = () => {
+        const playing = [...document.querySelectorAll("video, audio"), ...detached]
+            .filter((media) => !media.paused && !media.ended && !media.muted && media.volume > 0);
+        const content = playing.some((media) => !(media.srcObject instanceof MediaStream)
+            && media.duration >= 5);
+        tell(webAudio || playing.length > 0, content);
+    };
     // Playing media's time updating also catches its Media Session's metadata changing, like a
     // player going to its next track in the same media element.
     const types = ["playing", "pause", "ended", "emptied", "volumechange", "loadedmetadata",
@@ -184,8 +191,8 @@ pub fn page_sound(browser: &Browser, message: &serde_json::Value) {
         }
         // Media playing while its page is hidden keeps its player, paused too; media paused while
         // its page shows has none once the page is left.
-        let audible = live.frames.values().any(|media| media.audible);
-        live.played = audible || (live.played && live.hidden_since.is_some());
+        let content = live.frames.values().any(|media| media.content);
+        live.played = content || (live.played && live.hidden_since.is_some());
         Some(before != (live.frames.clone(), live.played))
     });
     // Its row shows the speaker, or no longer, and its player what it plays.
