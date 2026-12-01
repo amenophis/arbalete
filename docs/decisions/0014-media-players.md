@@ -36,9 +36,10 @@ The players work through the page's own APIs, from the DevTools session the app 
 - Playing and pausing run the page's handler, or without one its media elements, in each frame that played;
   the previous and next track buttons, shown only for a page that offers them, and the call's buttons run the
   page's handlers. The app's click stands for the user's gesture.
-- A tab shows a player while its page is hidden and holds a call, or played sound since it was hidden; paused, it
-  keeps its player until it shows again or the player is dismissed. Media paused before the tab was left shows
-  none.
+- A tab shows a player while its page is hidden and holds a call, or played content since it was hidden; paused,
+  it keeps its player until it shows again or the player is dismissed. Media paused before the tab was left shows
+  none. Content is what Chromium's Media Session holds, as in Arc: a media element playing with sound for 5
+  seconds or more. A short sound, a call's stream or Web Audio make the row show the speaker, but no player.
 - Muting is the tab's own mute; going to the tab selects it.
 
 ## Consequences
@@ -46,7 +47,8 @@ The players work through the page's own APIs, from the DevTools session the app 
 - No CEF patch: the players work with any site that plays through media elements, and a call's buttons show only
   for a page that offers the Media Session's call actions, like Google Meet.
 - A page whose running audio context plays to the speakers counts as playing sound even while silent, unlike
-  Chromium's audible state, which listens to the sound itself.
+  Chromium's audible state, which listens to the sound itself: its row shows the speaker, but it shows no player,
+  as on Google Meet before joining a call.
 - The page's world sees the binding and the kept actions, as it saw the kept `enterpictureinpicture` handler
   before (Picture in Picture now reads the same kept actions).
 - A page frozen after being left paused runs again as its player plays it.

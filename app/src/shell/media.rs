@@ -14,7 +14,10 @@ pub(super) const SESSION_BINDING: &str = "__arbaleteSession";
 /// What a frame of a page plays (sound.rs).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub(super) struct FrameMedia {
+    /// Its row shows the speaker.
     pub audible: bool,
+    /// It plays content worth a player, not a short sound, a call's stream or Web Audio.
+    pub content: bool,
     pub title: Option<String>,
     pub artist: Option<String>,
     pub artwork: Option<String>,
@@ -141,7 +144,7 @@ impl UiState {
                         "subtitle": artist.unwrap_or(site(&node.url)),
                         "artwork": media.and_then(|media| media.artwork.as_deref()),
                         "favicon": favicon_url(live.profile, node),
-                        "playing": live.frames.values().any(|media| media.audible),
+                        "playing": live.frames.values().any(|media| media.content),
                         "muted": node.muted,
                         "previous": session.previous,
                         "next": session.next,
