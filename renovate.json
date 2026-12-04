@@ -8,6 +8,9 @@
     "before 6am on monday"
   ],
   "semanticCommits": "enabled",
+  "gitIgnoredAuthors": [
+    "41898282+github-actions[bot]@users.noreply.github.com"
+  ],
   "mise": {
     "managerFilePatterns": [
       "/(^|/)\\.config/mise\\.toml$/"
@@ -40,7 +43,7 @@
       "enabled": false
     },
     {
-      "description": "A new Chromium is for users to see: in the release notes, as a pull request of its own, never merged automatically.",
+      "description": "A new Chromium is for users to see: in the release notes, as a pull request of its own, never merged automatically. It carries security fixes: proposed as soon as it is released.",
       "matchPackageNames": [
         "amenophis/cef-codecs"
       ],
@@ -50,7 +53,10 @@
       "labels": [
         "chromium"
       ],
-      "automerge": false
+      "automerge": false,
+      "schedule": [
+        "at any time"
+      ]
     }
   ],
   "customManagers": [
