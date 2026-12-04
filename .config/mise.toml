@@ -7,7 +7,7 @@ cargo-deny = "0.22.3"
 # Lists the licenses of the crates the app is built from (mise run app).
 "github:EmbarkStudios/cargo-about" = "0.9.3"
 # Lays out the disk image's window (mise run release).
-uv = "0.13.10"
+uv = "0.13.12"
 "pipx:dmgbuild" = "2.0.0"
 
 [env]
