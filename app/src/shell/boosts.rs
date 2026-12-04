@@ -188,7 +188,7 @@ wrap_dev_tools_message_observer! {
                 zap_message(&page, &message);
             }
             if message["id"] == GLOBALS.get() && let Some(names) = message["result"]["result"]["value"].as_array() {
-                send_surface("boost", "arbalete:boost-globals", &json!(names).to_string());
+                send_editor_event(editor_window(), "arbalete:boost-globals", &json!(names).to_string());
             }
             let Some(id) = message["id"].as_i64().and_then(|id| i32::try_from(id).ok()) else { return 0 };
             BOOST_PAGES.with_borrow_mut(|pages| {
@@ -204,9 +204,10 @@ wrap_dev_tools_message_observer! {
     }
 }
 
-/// The Boost the editor shows, in its profile.
+/// The Boost the editor shows, in its profile, and the window it shows in.
 struct Editor {
     profile: ProfileId,
+    window: u32,
     editing: Editing,
     /// The page the zap picker runs in.
     zapping: Option<Browser>,
@@ -267,6 +268,7 @@ fn open_boost(id: BoostId, in_peek: bool) {
     }
     EDITOR.set(Some(Editor {
         profile,
+        window: win().id,
         editing: Editing::new(boost),
         zapping: None,
         picking: false,
@@ -373,7 +375,7 @@ pub(super) fn close_editor() {
             boosts.delete(boost.id)
         });
     }
-    send_surface("boost", "arbalete:boost-editor", "null");
+    send_editor_event(editor.window, "arbalete:boost-editor", "null");
 }
 
 pub(super) fn set_boost_active(id: BoostId, active: bool) {
@@ -426,7 +428,6 @@ pub(super) fn delete_boost(id: BoostId) {
             .is_some_and(|editor| editor.editing.boost.id == id)
     }) {
         close_editor();
-        send_surface("boost", "arbalete:boost-editor", "null");
     }
     update_boosts(profile, &site, |boosts| boosts.delete(id));
     boosts_changed();
@@ -496,10 +497,14 @@ pub(super) fn send_boosts() {
 }
 
 /// Sends the editor its Boost and where the page is, or closes it once the shown page is of
-/// another site; after every command and layout.
+/// another site; after every command and layout, in each window: only the editor's own counts.
 pub(super) fn place_boost_editor() {
-    let editing =
-        EDITOR.with_borrow(|editor| editor.as_ref().map(|e| e.editing.boost.site.clone()));
+    let editing = EDITOR.with_borrow(|editor| {
+        editor
+            .as_ref()
+            .filter(|e| e.window == win().id)
+            .map(|e| e.editing.boost.site.clone())
+    });
     let Some(site) = editing else { return };
     let shown = edited_site();
     if shown.is_some_and(|shown| shown != site) {
@@ -507,8 +512,24 @@ pub(super) fn place_boost_editor() {
     }
     if let Some(page) = page_frame() {
         let frame = json!({ "x": page.x, "y": page.y, "width": page.width, "height": page.height });
-        send_surface("boost", "arbalete:boost-frame", &frame.to_string());
+        send_editor_event(win().id, "arbalete:boost-frame", &frame.to_string());
     }
+}
+
+/// The window the editor shows in, or the focused one when it is closed.
+fn editor_window() -> u32 {
+    EDITOR
+        .with_borrow(|editor| editor.as_ref().map(|e| e.window))
+        .unwrap_or_else(|| win().id)
+}
+
+/// Gives the editor of `window` an event: the editor, open in one window, gets its events there
+/// whichever window is focused.
+fn send_editor_event(window: u32, name: &str, detail: &str) {
+    #[cfg(target_os = "macos")]
+    crate::native::event(window, "boost", name, detail);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (window, name, detail);
 }
 
 fn send_editor() {
@@ -522,7 +543,11 @@ fn send_editor() {
             })
         })
     });
-    send_surface("boost", "arbalete:boost-editor", &detail.to_string());
+    send_editor_event(
+        editor_window(),
+        "arbalete:boost-editor",
+        &detail.to_string(),
+    );
     place_boost_editor();
     send_zaps();
 }
@@ -634,7 +659,11 @@ fn zap_message(browser: &Browser, message: &serde_json::Value) {
         if let Some(selector) = payload["zap"].as_str() {
             add_zap(selector);
         } else if let Some(selector) = payload["pick"].as_str() {
-            send_surface("boost", "arbalete:boost-pick", &json!(selector).to_string());
+            send_editor_event(
+                editor_window(),
+                "arbalete:boost-pick",
+                &json!(selector).to_string(),
+            );
             set_picking(false);
             zap(false);
         } else if let Some(index) = payload["unzap"].as_u64() {
