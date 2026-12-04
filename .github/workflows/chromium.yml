@@ -1,0 +1,48 @@
+name: Chromium
+
+# Arbalete takes each new CEF on its own: the cef crate takes it, Renovate has
+# amenophis/cef-builds build it with the codecs and release it to amenophis/cef-codecs, then
+# proposes that release here. Should a step stall, like a failed build, a runner left off or a pull
+# request left open, this opens an issue once the newest crate's CEF has been out a week without
+# reaching main, and closes it once it has.
+on:
+  schedule:
+    - cron: "17 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  behind:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: Chromium is behind
+        run: |
+          # The crate names its CEF after `+` in its version: 156.0.0+156.0.7.
+          ours=$(sed -n '/^name = "cef"$/{n;s/^version = ".*+\(.*\)"/\1/p;}' Cargo.lock)
+          read -r crate published < <(curl -fsSL -A "arbalete (https://github.com/amenophis/arbalete)" \
+            "https://crates.io/api/v1/crates/cef/versions?per_page=100" |
+            jq -r '[.versions[] | select(.yanked | not)][0] | "\(.num) \(.created_at)"')
+          latest=${crate#*+}
+          issue=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number -q '.[0].number')
+          if [ "$latest" = "$ours" ]; then
+            if [ -n "$issue" ]; then gh issue close "$issue" --comment "Arbalete takes CEF $ours."; fi
+            exit 0
+          fi
+          days=$(( ($(date +%s) - $(date -d "$published" +%s)) / 86400 ))
+          [ "$days" -ge 7 ] || exit 0
+          chrome=$(curl -fsSL "https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=Mac&num=1" |
+            jq -r '.[0].version')
+          body="Arbalete takes CEF $ours, while the cef crate $crate has taken CEF $latest for $days days. Chrome stable on macOS is $chrome.
+
+          A new CEF goes: the cef crate, a pull request of Renovate's in amenophis/cef-builds building it on the maintainer's Mac (merged on its own on the same Chromium major), its release in amenophis/cef-codecs, then Renovate's pull request here. One of them stalled."
+          if [ -n "$issue" ]; then
+            gh issue edit "$issue" --body "$body"
+          else
+            gh issue create --title "$TITLE" --body "$body"
+          fi
