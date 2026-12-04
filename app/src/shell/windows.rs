@@ -429,8 +429,10 @@ fn window_ready(window: MainWindow) {
 }
 
 /// The card, the revealed sidebar and the margins follow the window `id`'s size. A slide places
-/// them on its next step.
+/// them on its next step. The window in front stays the one commands are about: screens coming
+/// and going resize the others too.
 pub fn window_resized(id: u32) {
+    let current = FOCUSED.get();
     focus(id);
     // Leaving the window's full screen, as by its green button, the page leaves its own.
     #[cfg(target_os = "macos")]
@@ -458,12 +460,15 @@ pub fn window_resized(id: u32) {
     place_peek();
     #[cfg(target_os = "macos")]
     sync_native_surfaces();
+    focus(current);
 }
 
 /// The window `id` in front shows the live page of its tab, taking it from another window. One
 /// going to the background takes a picture of its page, which still draws, for the window that
-/// may take it.
+/// may take it. The window leaving the front gives it back to the one coming in, whichever tells
+/// first.
 pub fn window_activated(id: u32, active: bool) {
+    let current = FOCUSED.get();
     focus(id);
     // Its tab is the active one for the extensions again.
     if active && ACTIVE_LITTLE.take().is_some() {
@@ -481,6 +486,8 @@ pub fn window_activated(id: u32, active: bool) {
     }
     if active {
         picture_shown_back();
+    } else {
+        focus(current);
     }
 }
 

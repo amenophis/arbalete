@@ -29,11 +29,16 @@ final class Backdrop {
         activity = [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification]
             .map {
                 NotificationCenter.default.addObserver(forName: $0, object: nil, queue: .main) {
-                    [effect] _ in
+                    [effect, weak content] _ in
                     MainActor.assumeIsolated {
                         effect.state = NSApp.isActive ? .active : .inactive
                         model.active = NSApp.isActive
-                        if NSApp.isActive { model.run("activated") }
+                        // Told once, by the window in front: a command makes its window the one
+                        // the next ones are about, and every window telling, the last one would
+                        // take ⌘T from the window in front.
+                        if NSApp.isActive && content?.window?.isMainWindow == true {
+                            model.run("activated")
+                        }
                     }
                 }
             }
