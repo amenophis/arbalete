@@ -24,20 +24,23 @@ MONACO_PATH = "{{env.HOME}}/monaco/0.57.0"
 [tasks.cef]
 description = "Download CEF, with Chromium's proprietary codecs, to CEF_PATH"
 run = """
-version=$(sed -n 's/^cef = "=\\(.*\\)"/\\1/p' Cargo.toml)
-cargo install --locked export-cef-dir --version "=$version"
 # The crate 156.0.0+156.0.7 takes CEF 156.0.7, named in full in CEF's index.
 cef=$(sed -n '/^name = "cef"$/{n;s/^version = ".*+\\(.*\\)"/\\1/p;}' Cargo.lock)
-name=$(curl -fsSL https://cef-builds.spotifycdn.com/index.json | grep -o "cef_binary_$cef+[^\\"]*_macosarm64_minimal.tar.bz2" | head -1)
-[ -n "$name" ] || { echo "CEF $cef is not in CEF's index" >&2; exit 1; }
 release=$(sed -n 's/^cef-codecs = "\\(.*\\)"$/\\1/p' Cargo.toml)
 case $release in cef-$cef-codecs.*) ;; *) echo "amenophis/cef-codecs' $release is not a build of CEF $cef, which the cef crate takes" >&2; exit 1 ;; esac
+# CEF_PATH names the release it holds, to download only a new one.
+[ "$(cat "$CEF_PATH/cef-codecs" 2>/dev/null)" = "$release" ] && exit 0
+version=$(sed -n 's/^cef = "=\\(.*\\)"/\\1/p' Cargo.toml)
+cargo install --locked export-cef-dir --version "=$version"
+name=$(curl -fsSL https://cef-builds.spotifycdn.com/index.json | grep -o "cef_binary_$cef+[^\\"]*_macosarm64_minimal.tar.bz2" | head -1)
+[ -n "$name" ] || { echo "CEF $cef is not in CEF's index" >&2; exit 1; }
 url="https://github.com/amenophis/cef-codecs/releases/download/$release/$(echo "$name" | sed 's/+/%2B/g')"
 download=$(mktemp -d)
 curl -fsSL -o "$download/$name" "$url" && curl -fsSL -o "$download/$name.sha256" "$url.sha256" ||
   { echo "amenophis/cef-codecs has no release $release: build it there first (its README)." >&2; exit 1; }
 (cd "$download" && shasum -a 256 -c "$name.sha256")
 export-cef-dir --force --archive "$download/$name" "$CEF_PATH"
+echo "$release" > "$CEF_PATH/cef-codecs"
 rm -rf "$download"
 """
 
@@ -97,7 +100,8 @@ run = [
 
 [tasks.app]
 description = "Bundle the app"
-depends = ["sparkle", "monaco"]
+# CEF and its bundling tool follow the cef crate.
+depends = ["cef", "cef-bundler", "sparkle", "monaco"]
 # A development bundle, "Arbalete Dev", stands apart from an installed Arbalete: its own
 # identifier, so its own preferences, permissions and default browser registration (its data
 # folder too, app/src/main.rs), and its own icon. mise run release names the release's.
