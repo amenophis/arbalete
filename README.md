@@ -81,7 +81,7 @@ mise run setup   # download CEF and Sparkle, and install bundle-cef-app, the CEF
 mise run run     # bundle the app and run it
 ```
 
-`mise run setup` downloads CEF (about 350 MB) to `~/cef` once, and Sparkle, the updater, to `~/sparkle`; every build uses them through `CEF_PATH` and `SPARKLE_PATH`.
+`mise run setup` downloads CEF (about 350 MB) to `~/cef` and Sparkle, the updater, to `~/sparkle`; every build uses them through `CEF_PATH` and `SPARKLE_PATH`. Bundling the app downloads CEF again when the cef crate moves to a new one.
 
 Development builds are "Arbalete Dev": their own bundle identifier (`io.github.amenophis.arbalete.dev`) and data
 folder (`~/Library/Application Support/Arbalete Dev`), so an installed Arbalete keeps its own data, preferences and
