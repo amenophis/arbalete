@@ -55,7 +55,8 @@ GCLIENT
   done
 fi
 
-rsync -a --delete "$here/arbalete/" "$src/arbalete/"
+# By content, and dated now: ninja rebuilds whatever differs, even a file edited in src since.
+rsync -r --checksum --delete "$here/arbalete/" "$src/arbalete/"
 for patch in "$here"/patches/*.patch; do git -C "$src" apply "$patch"; done
 
 args=$(<"$here/args.gn")
