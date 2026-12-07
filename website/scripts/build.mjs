@@ -99,6 +99,17 @@ function earlier(list) {
  */
 async function appcast(list) {
   const items = [];
+  // Sparkle offers the newest item only, so its notes hold every release, each marked with its
+  // version: Sparkle adds `sparkle-installed-version` to the installed one, and the style hides it
+  // and older ones, leaving what the update brings.
+  const history = list
+    .filter((release) => !release.prerelease)
+    .map((release) => `<section data-sparkle-version="${escape(release.tag_name.replace(/^v/, ""))}">
+<h2>${title(release)}</h2>
+${release.body_html?.trim() || ""}
+</section>`);
+  const cumulative = `<style>.sparkle-installed-version, .sparkle-installed-version ~ section { display: none; }</style>
+${history.join("\n")}`;
   for (const release of list) {
     const dmg = release.assets?.find((asset) => asset.name.endsWith(".dmg"));
     const sig = release.assets?.find((asset) => asset.name === `${dmg?.name}.sig`);
@@ -116,7 +127,7 @@ async function appcast(list) {
       <sparkle:shortVersionString>${version}</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <sparkle:fullReleaseNotesLink>https://arbalete.co/releases.html</sparkle:fullReleaseNotesLink>
-      <description>${escape(release.body_html?.trim() || "")}</description>
+      <description>${escape(items.length ? release.body_html?.trim() || "" : cumulative)}</description>
       <enclosure url="${escape(dmg.browser_download_url)}" length="${signature[2]}" type="application/octet-stream" sparkle:edSignature="${escape(signature[1])}"/>
     </item>`);
   }
