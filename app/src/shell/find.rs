@@ -34,7 +34,7 @@ pub(super) fn show_find() {
     let Some(browser) = find_page() else {
         return;
     };
-    let id = browser.identifier();
+    let id = browser.id();
     let text = FINDS.with_borrow_mut(|finds| {
         let find = finds.entry(id).or_default();
         find.shown = true;
@@ -48,11 +48,9 @@ pub(super) fn show_find() {
         controller.set_visible(1);
     }
     send_find(&text, None, true);
-    if !text.is_empty()
-        && let Some(host) = browser.host()
-    {
+    if !text.is_empty() {
         NEW_SEARCH.set(true);
-        host.find(Some(&CefString::from(text.as_str())), 1, 0, 0);
+        browser.find(&text, true, false);
     }
 }
 
@@ -63,16 +61,14 @@ fn send_find(text: &str, found: Option<(i32, i32)>, focus: bool) {
         "found": found.map(|(count, active)| json!({ "count": count, "active": active })),
         "focus": focus,
     });
-    dispatch(&win().find_view, "arbalete:show", &detail.to_string());
+    send_surface("find", "arbalete:show", &detail.to_string());
 }
 
 /// Makes the find bar's place, once.
 fn make_find() {
     if win().find.with_borrow(Option::is_none) {
-        let view = place_view(no_width, 1);
         let controller = Spot::default();
         controller.set_visible(0);
-        win().find_view.set(Some(view));
         win().find.set(Some(controller));
     }
 }
@@ -85,13 +81,13 @@ pub(super) fn sync_find() {
         return;
     };
     let browser = find_page();
-    let page = browser.as_ref().map(Browser::identifier);
+    let page = browser.map(Page::id);
     let left = win().find_for.replace(page);
     if left == page {
         return place_find();
     }
-    if let Some(host) = left.and_then(page_browser).and_then(|left| left.host()) {
-        host.stop_finding(1);
+    if let Some(left) = left.and_then(page_browser) {
+        left.stop_find(true);
     }
     let shown = page.and_then(|id| {
         FINDS.with_borrow_mut(|finds| {
@@ -104,27 +100,26 @@ pub(super) fn sync_find() {
     if let Some(text) = shown {
         send_find(&text, None, false);
         if !text.is_empty()
-            && let Some(host) = browser.and_then(|browser| browser.host())
+            && let Some(browser) = browser
         {
             NEW_SEARCH.set(true);
-            host.find(Some(&CefString::from(text.as_str())), 1, 0, 0);
+            browser.find(&text, true, false);
         }
     }
     place_find();
 }
 
 /// The page whose browser is `id`: a tab's page or Peek's.
-fn page_browser(id: i32) -> Option<Browser> {
-    let peek = PEEK.with_borrow(|peek| peek.as_ref().map(|peek| peek.browser.clone()));
-    peek.filter(|browser| browser.identifier() == id)
-        .or_else(|| {
-            PAGES.with_borrow(|pages| {
-                pages
-                    .values()
-                    .map(|live| live.browser.clone())
-                    .find(|browser| browser.identifier() == id)
-            })
+fn page_browser(id: i32) -> Option<Page> {
+    let peek = PEEK.with_borrow(|peek| peek.as_ref().map(|peek| peek.browser));
+    peek.filter(|browser| browser.id() == id).or_else(|| {
+        PAGES.with_borrow(|pages| {
+            pages
+                .values()
+                .map(|live| live.browser)
+                .find(|browser| browser.id() == id)
         })
+    })
 }
 
 /// Keeps the find bar at the top right corner of the page it searches: Peek's, under its bar, or
@@ -162,15 +157,15 @@ pub(super) fn place_find() {
 }
 
 /// The page find in page acts on: Peek's while it shows, or the shown one.
-pub(super) fn find_page() -> Option<Browser> {
-    PEEK.with_borrow(|peek| peek.as_ref().map(|peek| peek.browser.clone()))
+pub(super) fn find_page() -> Option<Page> {
+    PEEK.with_borrow(|peek| peek.as_ref().map(|peek| peek.browser))
         .or_else(content)
 }
 
 /// Finds text in `browser`, find_page's; the same text again goes to the next match. `None`
 /// searches the page's last text again, or shows the find bar when there is none.
-pub(super) fn find(browser: &Browser, text: Option<String>, forward: bool) {
-    let id = browser.identifier();
+pub(super) fn find(browser: Page, text: Option<String>, forward: bool) {
+    let id = browser.id();
     let (text, next) = FINDS.with_borrow_mut(|finds| {
         let find = finds.entry(id).or_default();
         let text = text.unwrap_or_else(|| find.text.clone());
@@ -180,36 +175,23 @@ pub(super) fn find(browser: &Browser, text: Option<String>, forward: bool) {
         }
         (text, next)
     });
-    let Some(host) = browser.host() else {
-        return;
-    };
     if text.is_empty() {
-        host.stop_finding(1);
+        browser.stop_find(true);
         return show_find_if_hidden(id);
     }
     NEW_SEARCH.set(!next);
-    host.find(
-        Some(&CefString::from(text.as_str())),
-        forward.into(),
-        0,
-        next.into(),
-    );
+    browser.find(&text, forward, next);
 }
 
 /// Tells `browser`'s find bar how many matches the search that ended found, and which one is
 /// active; a new search goes to its first match first, like Arc's, rather than leaving none active.
-pub(super) fn found(browser: &Browser, count: i32, active: i32) {
-    let id = browser.identifier();
+pub(crate) fn found(browser: Page, count: i32, active: i32) {
+    let id = browser.id();
     let searched = win().find_for.get() == Some(id);
-    if searched
-        && NEW_SEARCH.replace(false)
-        && count > 0
-        && active == 0
-        && let Some(host) = browser.host()
-    {
+    if searched && NEW_SEARCH.replace(false) && count > 0 && active == 0 {
         let text = FINDS.with_borrow(|finds| finds.get(&id).map(|find| find.text.clone()));
         let text = text.unwrap_or_default();
-        return host.find(Some(&CefString::from(text.as_str())), 1, 0, 1);
+        return browser.find(&text, true, true);
     }
     FINDS.with_borrow_mut(|finds| {
         if let Some(find) = finds.get_mut(&id).filter(|find| !find.text.is_empty()) {
@@ -218,7 +200,7 @@ pub(super) fn found(browser: &Browser, count: i32, active: i32) {
     });
     if searched {
         let found = json!({ "count": count, "active": active });
-        dispatch(&win().find_view, "arbalete:found", &found.to_string());
+        send_surface("find", "arbalete:found", &found.to_string());
     }
 }
 
@@ -233,8 +215,8 @@ fn show_find_if_hidden(id: i32) {
 /// which ⌘G searches again; the page gets the keyboard back.
 pub(super) fn hide_find() {
     close_find();
-    if let Some(host) = PEEK.with_borrow(|peek| peek.as_ref()?.browser.host()) {
-        host.set_focus(1);
+    if let Some(browser) = PEEK.with_borrow(|peek| peek.as_ref().map(|peek| peek.browser)) {
+        browser.focus(true);
     } else if let Some(tab) = win().shown.get() {
         focus_page(tab);
     }
@@ -246,17 +228,15 @@ pub(super) fn close_find() {
         return;
     };
     FINDS.with_borrow_mut(|finds| {
-        if let Some(find) = finds.get_mut(&browser.identifier()) {
+        if let Some(find) = finds.get_mut(&browser.id()) {
             find.shown = false;
             find.found = None;
         }
     });
-    if win().find_for.get() == Some(browser.identifier())
+    if win().find_for.get() == Some(browser.id())
         && let Some(controller) = win().find.with_borrow(Clone::clone)
     {
         controller.set_visible(0);
     }
-    if let Some(host) = browser.host() {
-        host.stop_finding(0);
-    }
+    browser.stop_find(false);
 }

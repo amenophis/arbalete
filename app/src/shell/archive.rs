@@ -19,21 +19,7 @@ pub(super) fn check_archive() {
     }
     suspend_hidden_pages();
     snapshot_shown();
-    post_delayed_task(
-        ThreadId::UI,
-        Some(&mut CheckArchive::new()),
-        ARCHIVE_CHECK_MS,
-    );
-}
-
-wrap_task! {
-    struct CheckArchive {}
-
-    impl Task {
-        fn execute(&self) {
-            check_archive();
-        }
-    }
+    engine::post_delayed(ARCHIVE_CHECK_MS, check_archive);
 }
 
 /// Sends the library the archived tabs, the most recent first, with their Space's name.
@@ -60,8 +46,7 @@ pub(super) fn send_archive() {
         serde_json::Value::from(items)
     });
     let json = json.to_string();
-    in_each_window(|| dispatch(&win().sidebar, "arbalete:archive", &json));
-    dispatch(&win().reveal_view, "arbalete:archive", &json);
+    in_each_window(|| send_surface("sidebar", "arbalete:archive", &json));
 }
 
 /// Opens an archived tab again, by its rank, in its Space, and shows it, which a toast tells,

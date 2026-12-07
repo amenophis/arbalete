@@ -87,8 +87,7 @@ const RUN_ACTION: &str = r#"((action) => {
 
 /// Starts keeping a tab's page's Media Session actions, in its documents to come and its current
 /// one.
-pub(super) fn media_page_created(browser: &Browser) {
-    let Some(host) = browser.host() else { return };
+pub(super) fn media_page_created(browser: Page) {
     // New documents run the scripts added for them only while the Page domain is enabled.
     let script = json!({ "source": KEEP_ACTIONS, "runImmediately": true });
     for (method, params) in [
@@ -96,32 +95,30 @@ pub(super) fn media_page_created(browser: &Browser) {
         ("Page.addScriptToEvaluateOnNewDocument", script),
     ] {
         let message = json!({ "id": unanswered_id(), "method": method, "params": params });
-        host.send_dev_tools_message(Some(message.to_string().as_bytes()));
+        browser.send_devtools(&message.to_string());
     }
-    bind_session(&host);
+    bind_session(browser);
 }
 
 /// Gives the page's current documents the binding through which they tell their Media Session's
 /// actions, which a new document gets only so (page_sound), as the Runtime domain stays
 /// disabled (sound::bind). It tells them again then: it may have set them before.
-pub(super) fn bind_session(host: &BrowserHost) {
+pub(super) fn bind_session(host: Page) {
     let tell = json!({ "expression": "navigator.mediaSession?.__arbaleteTell?.()" });
     for (method, params) in [
         ("Runtime.addBinding", json!({ "name": SESSION_BINDING })),
         ("Runtime.evaluate", tell),
     ] {
         let message = json!({ "id": unanswered_id(), "method": method, "params": params });
-        host.send_dev_tools_message(Some(message.to_string().as_bytes()));
+        host.send_devtools(&message.to_string());
     }
 }
 
 /// Learns which of a page's Media Session's actions the sidebar offers.
-pub(super) fn session_told(browser: &Browser, session: Option<Session>) {
-    let page = browser.identifier();
+pub(super) fn session_told(browser: Page, session: Option<Session>) {
+    let page = browser.id();
     let changed = PAGES.with_borrow_mut(|pages| {
-        let live = pages
-            .values_mut()
-            .find(|live| live.browser.identifier() == page)?;
+        let live = pages.values_mut().find(|live| live.browser.id() == page)?;
         Some(std::mem::replace(&mut live.session, session.clone()) != session)
     });
     if changed == Some(true) {
@@ -197,13 +194,13 @@ pub(super) fn media_command(tab: NodeId, action: MediaAction) {
         };
         // A page left paused may have been frozen since.
         let frozen = std::mem::take(&mut live.frozen);
-        Some((live.browser.host()?, frozen, sessions))
+        Some((live.browser, frozen, sessions))
     });
-    let Some((host, frozen, sessions)) = page else {
+    let Some((page, frozen, sessions)) = page else {
         return;
     };
     if frozen {
-        set_frozen(Some(&host), false);
+        set_frozen(page, false);
     }
     // The click on the player stands for the user's gesture, which playing asks for.
     let expression = RUN_ACTION.replace("(ACTION)", &format!("({})", json!(name)));
@@ -214,7 +211,7 @@ pub(super) fn media_command(tab: NodeId, action: MediaAction) {
         if !session.is_empty() {
             message["sessionId"] = json!(session);
         }
-        host.send_dev_tools_message(Some(message.to_string().as_bytes()));
+        page.send_devtools(&message.to_string());
     }
 }
 

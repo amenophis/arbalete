@@ -9,21 +9,21 @@ pub type ScriptDone = Box<dyn FnOnce(Result<Option<String>, String>)>;
 thread_local! {
     /// The scripts sent and not answered yet, by the id of their DevTools message, with the
     /// observer of their page's answers, which goes with them.
-    static RUNNING: RefCell<HashMap<i32, (ScriptDone, Option<Registration>)>> = RefCell::default();
+    static RUNNING: RefCell<HashMap<i32, (ScriptDone, Option<engine::DevToolsObserver>)>> = RefCell::default();
     /// The observers of the scripts answered, which go once CEF is done calling them: dropped
     /// while it calls one, CEF reads it freed.
-    static ANSWERED: RefCell<Vec<Option<Registration>>> = const { RefCell::new(Vec::new()) };
+    static ANSWERED: RefCell<Vec<Option<engine::DevToolsObserver>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Runs `script` in the main frame of a tab's page, in the page's world, awaiting a promise it
 /// gives; `done` then takes its result. False if the tab has no live page: unloaded, or never
 /// shown since it opened.
 pub fn execute_javascript(tab: NodeId, script: &str, done: ScriptDone) -> bool {
-    let Some(host) = PAGES.with_borrow(|pages| pages.get(&tab)?.browser.host()) else {
+    let Some(host) = PAGES.with_borrow(|pages| Some(pages.get(&tab)?.browser)) else {
         return false;
     };
     let id = unanswered_id();
-    let registration = host.add_dev_tools_message_observer(Some(&mut ScriptObserver::new(id)));
+    let registration = host.observe_devtools(move |message| script_message(id, message));
     RUNNING.with_borrow_mut(|running| running.insert(id, (done, registration)));
     let params = json!({
         "expression": script,
@@ -32,7 +32,7 @@ pub fn execute_javascript(tab: NodeId, script: &str, done: ScriptDone) -> bool {
         "userGesture": true,
     });
     let message = json!({ "id": id, "method": "Runtime.evaluate", "params": params });
-    host.send_dev_tools_message(Some(message.to_string().as_bytes()));
+    host.send_devtools(&message.to_string());
     true
 }
 
@@ -57,35 +57,20 @@ fn script_result(answer: &serde_json::Value) -> Result<Option<String>, String> {
     })
 }
 
-wrap_dev_tools_message_observer! {
-    struct ScriptObserver {
-        id: i32,
+/// Gives the script `id` its result once its page answers.
+fn script_message(id: i32, message: &[u8]) -> bool {
+    let Ok(answer) = serde_json::from_slice::<serde_json::Value>(message) else {
+        return false;
+    };
+    if answer["id"] != id {
+        return false;
     }
-
-    impl DevToolsMessageObserver {
-        fn on_dev_tools_message(&self, _browser: Option<&mut Browser>, message: Option<&[u8]>) -> i32 {
-            let Some(answer) = message.and_then(|m| serde_json::from_slice::<serde_json::Value>(m).ok()) else { return 0 };
-            if answer["id"] != self.id {
-                return 0;
-            }
-            if let Some((done, registration)) = RUNNING.with_borrow_mut(|running| running.remove(&self.id)) {
-                ANSWERED.with_borrow_mut(|answered| answered.push(registration));
-                post_task(ThreadId::UI, Some(&mut ForgetAnswered::new()));
-                done(script_result(&answer));
-            }
-            0
-        }
+    if let Some((done, registration)) = RUNNING.with_borrow_mut(|running| running.remove(&id)) {
+        ANSWERED.with_borrow_mut(|answered| answered.push(registration));
+        engine::post(move || ANSWERED.with_borrow_mut(Vec::clear));
+        done(script_result(&answer));
     }
-}
-
-wrap_task! {
-    struct ForgetAnswered {}
-
-    impl Task {
-        fn execute(&self) {
-            ANSWERED.with_borrow_mut(Vec::clear);
-        }
-    }
+    false
 }
 
 #[cfg(test)]

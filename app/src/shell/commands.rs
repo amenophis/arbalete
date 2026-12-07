@@ -9,16 +9,16 @@ thread_local! {
 
 /// Runs a command later on the UI thread, out of the callback that asks for it.
 pub fn post(command: Command) {
-    post_task(ThreadId::UI, Some(&mut RunCommand::new(command)));
+    engine::post(move || run(command));
 }
 
 /// Whether a command on the shown page can act, for the menus to grey it: any needs a page shown,
 /// Back and Forward its history, Stop Loading a load.
 pub fn can_run(command: &Command) -> bool {
     content().is_some_and(|browser| match command {
-        Command::Back => browser.can_go_back() == 1,
-        Command::Forward => browser.can_go_forward() == 1,
-        Command::Stop => browser.is_loading() == 1,
+        Command::Back => browser.can_go_back(),
+        Command::Forward => browser.can_go_forward(),
+        Command::Stop => browser.is_loading(),
         _ => true,
     })
 }
@@ -156,7 +156,7 @@ fn run_command(command: Command) {
         (Command::Close(None), _) if settings_focused() => close_settings(),
         // ⌘W closes the window of Chromium's own pages when it is in front.
         (Command::Close(None), _) if chrome_page_focused() => {
-            if let Some((window, _, _)) = CHROME_PAGE.with_borrow(Clone::clone) {
+            if let Some((window, _)) = CHROME_PAGE.with_borrow(Clone::clone) {
                 window.close();
             }
         }
@@ -490,17 +490,17 @@ fn run_command(command: Command) {
         ) => set_window_colors(card, grain, &colors),
         (Command::Back, Some(browser)) => browser.go_back(),
         (Command::Forward, Some(browser)) => browser.go_forward(),
-        (Command::HistoryMenu { forward }, Some(browser)) => show_history_menu(&browser, forward),
-        (Command::GoInHistory(offset), Some(browser)) => go_in_history(&browser, offset),
+        (Command::HistoryMenu { forward }, Some(browser)) => show_history_menu(browser, forward),
+        (Command::GoInHistory(offset), Some(browser)) => go_in_history(browser, offset),
         (Command::Reload, Some(browser)) => browser.reload(),
-        (Command::ForceReload, Some(browser)) => browser.reload_ignore_cache(),
+        (Command::ForceReload, Some(browser)) => browser.reload_ignoring_cache(),
         (Command::ViewSource, Some(browser)) => {
-            if let Some(frame) = browser.main_frame() {
-                open_tab(&format!("view-source:{}", CefString::from(&frame.url())));
+            if let Some(url) = browser.url() {
+                open_tab(&format!("view-source:{url}"));
             }
         }
         (Command::DevTools(at), Some(browser)) => {
-            if let Some(tab) = page_tab(&browser) {
+            if let Some(tab) = page_tab(browser) {
                 match at {
                     Some((x, y)) => {
                         show_inspector(tab, "elements", Some(InspectorAction::InspectAt(x, y)))
@@ -513,7 +513,7 @@ fn run_command(command: Command) {
         (Command::DevToolsPanel(panel), Some(browser)) => {
             let then = (panel == InspectorPanel::Elements)
                 .then(|| InspectorAction::Script("DevToolsAPI.enterInspectElementMode()".into()));
-            if let Some(tab) = page_tab(&browser) {
+            if let Some(tab) = page_tab(browser) {
                 show_inspector(tab, panel.name(), then);
             }
         }
@@ -522,23 +522,17 @@ fn run_command(command: Command) {
         (Command::CaptureFull, Some(_)) => capture(CaptureMode::Full),
         (Command::ShowSiteSettings, _) => show_site_settings(),
         (Command::ScrollCapture(dx, dy, x, y), Some(_)) => scroll_capture(dx, dy, x, y),
-        (Command::Stop, Some(browser)) => browser.stop_load(),
-        (Command::ClearSiteData(data), Some(browser)) => clear_site_data(&browser, data),
+        (Command::Stop, Some(browser)) => browser.stop(),
+        (Command::ClearSiteData(data), Some(browser)) => clear_site_data(browser, data),
         (Command::Zoom(zoom), Some(browser)) => {
-            if let Some(host) = browser.host() {
-                host.zoom(match zoom {
-                    Zoom::In => ZoomCommand::IN,
-                    Zoom::Out => ZoomCommand::OUT,
-                    Zoom::Reset => ZoomCommand::RESET,
-                });
-                let percent = zoom_percent(host.zoom_level());
-                toast(json!({ "key": "zoom", "text": format!("{percent}%") }));
-            }
+            browser.zoom(zoom);
+            let percent = zoom_percent(browser.zoom_level());
+            toast(json!({ "key": "zoom", "text": format!("{percent}%") }));
         }
         (Command::ShowFind, _) => show_find(),
         (Command::Find { text, forward }, _) => {
             if let Some(browser) = find_page() {
-                find(&browser, text, forward);
+                find(browser, text, forward);
             }
         }
         (Command::HideFind, _) => hide_find(),
@@ -558,13 +552,13 @@ fn run_command(command: Command) {
         (Command::SetSitePermission(setting, allow), _) => set_site_permissions(
             Some(setting),
             if allow {
-                ContentSettingValues::ALLOW
+                Decision::Allow
             } else {
-                ContentSettingValues::BLOCK
+                Decision::Block
             },
         ),
         (Command::ResetSitePermissions, _) => {
-            set_site_permissions(None, ContentSettingValues::DEFAULT);
+            set_site_permissions(None, Decision::Ask);
         }
         (Command::ShareScreen(id, source, sound), _) => share_screen(id, source, sound),
         (Command::ShareThisTab(tab), _) => share_instead(tab),
@@ -629,19 +623,9 @@ fn run_command(command: Command) {
                 close_extension_popup();
             }
         }
-        (Command::Print, Some(browser)) => print(&browser),
+        (Command::Print, Some(browser)) => print(browser),
         (_, None) => {}
     }
 }
 
 // Runs a command posted from a callback on the UI thread (post).
-wrap_task! {
-    struct RunCommand {
-        command: Command,
-    }
-
-    impl Task {
-        fn execute(&self) {
-            run(self.command.clone());
-        }    }
-}

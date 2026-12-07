@@ -20,8 +20,7 @@ pub(super) fn save_downloads() {
 pub(super) fn send_downloads() {
     update_media_files();
     let json = DOWNLOADS.with_borrow(|downloads| serde_json::to_string(downloads).expect("JSON"));
-    in_each_window(|| dispatch(&win().sidebar, "arbalete:downloads", &json));
-    dispatch(&win().reveal_view, "arbalete:downloads", &json);
+    in_each_window(|| send_surface("sidebar", "arbalete:downloads", &json));
 }
 
 /// The images and videos downloaded and still there, which the library's Media section shows:
@@ -55,9 +54,7 @@ pub(super) fn show_downloads() {
     if win().sidebar_mode.get() == SidebarMode::Hidden {
         set_sidebar(SidebarMode::Shown);
     }
-    let current = win();
-    let view = &current.sidebar;
-    dispatch(view, "arbalete:show-downloads", "null");
+    send_surface("sidebar", "arbalete:show-downloads", "null");
 }
 
 pub(super) fn download_command(action: DownloadAction, id: u32) {

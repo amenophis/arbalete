@@ -62,19 +62,17 @@ pub(super) fn write(targets: &[(Choice, ProfileId)], mut found: Found) -> (usize
 /// Opens the profile's password manager without a window, to add the passwords once it loads:
 /// once the profile's web data is ready, which CEF waits for.
 fn add(profile: ProfileId, passwords: &[Password]) -> bool {
-    let info = WindowInfo {
-        windowless_rendering_enabled: 1,
-        ..Default::default()
-    };
-    let script = Arc::new(Mutex::new(script(passwords)));
-    browser_host_create_browser(
-        Some(&info),
-        Some(&mut PasswordsClient::new(script)),
-        Some(&CefString::from(PAGE)),
-        Some(&BrowserSettings::default()),
-        None,
-        profile_context(profile).as_mut(),
-    ) == 1
+    let id = NEXT_IMPORT.get();
+    NEXT_IMPORT.set(id + 1);
+    SCRIPTS.with_borrow_mut(|scripts| scripts.insert(id, script(passwords)));
+    let kind = engine::PageKind::Passwords(id);
+    engine::open_hidden_page(PAGE, kind, profile_context(profile).as_ref())
+}
+
+thread_local! {
+    /// The scripts adding the passwords, by import, until the password manager runs them.
+    static SCRIPTS: RefCell<HashMap<u32, String>> = RefCell::default();
+    static NEXT_IMPORT: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Adds the passwords one after the other, then tells how many were in its title: the password
@@ -100,85 +98,22 @@ fn script(passwords: &[Password]) -> String {
     )
 }
 
-wrap_client! {
-    struct PasswordsClient {
-        // Taken once run.
-        script: Arc<Mutex<String>>,
+/// The password manager has loaded: it adds the passwords of the import `id`, once.
+pub(crate) fn passwords_loaded(id: u32, browser: Page, url: &str) {
+    if !url.starts_with(PAGE) {
+        return;
     }
-
-    impl Client {
-        fn render_handler(&self) -> Option<RenderHandler> {
-            Some(PasswordsRender::new())
-        }
-
-        fn load_handler(&self) -> Option<LoadHandler> {
-            Some(PasswordsLoad::new(self.script.clone()))
-        }
-
-        fn display_handler(&self) -> Option<DisplayHandler> {
-            Some(PasswordsDisplay::new())
-        }
+    if let Some(script) = SCRIPTS.with_borrow_mut(|scripts| scripts.remove(&id)) {
+        browser.run_script(&script);
     }
 }
 
-wrap_render_handler! {
-    struct PasswordsRender {}
-
-    impl RenderHandler {
-        fn view_rect(&self, _browser: Option<&mut Browser>, rect: Option<&mut Rect>) {
-            if let Some(rect) = rect {
-                *rect = Rect { x: 0, y: 0, width: 1, height: 1 };
-            }
-        }
-    }
-}
-
-// The password manager has loaded: it adds the passwords, once.
-wrap_load_handler! {
-    struct PasswordsLoad {
-        script: Arc<Mutex<String>>,
-    }
-
-    impl LoadHandler {
-        fn on_load_end(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _http_status_code: i32) {
-            let Some(frame) = frame else { return };
-            let page = CefString::from(&frame.url()).to_string();
-            if frame.is_main() != 1 || !page.starts_with(PAGE) {
-                return;
-            }
-            let script = self.script.lock().map(|mut script| std::mem::take(&mut *script));
-            if let Some(script) = script.ok().filter(|script| !script.is_empty()) {
-                frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 0);
-            }
-        }
-    }
-}
-
-// The passwords are added: the page closes.
-wrap_display_handler! {
-    struct PasswordsDisplay {}
-
-    impl DisplayHandler {
-        fn on_title_change(&self, browser: Option<&mut Browser>, title: Option<&CefString>) {
-            let title = title.map(CefString::to_string).unwrap_or_default();
-            let (Some(browser), Some(added)) = (browser, title.strip_prefix(DONE)) else { return };
-            eprintln!("{added} passwords imported");
-            // Not while CEF tells of the title.
-            post_task(ThreadId::UI, Some(&mut ClosePasswords::new(browser.clone())));
-        }
-    }
-}
-
-wrap_task! {
-    struct ClosePasswords {
-        browser: Browser,
-    }
-
-    impl Task {
-        fn execute(&self) {
-            if let Some(host) = self.browser.host() {
-                host.close_browser(1);
-            }
-        }
-    }
+/// The passwords are added: the page closes.
+pub(crate) fn passwords_title(browser: Page, title: &str) {
+    let Some(added) = title.strip_prefix(DONE) else {
+        return;
+    };
+    eprintln!("{added} passwords imported");
+    // Not while the engine tells of the title.
+    engine::post(move || browser.close(true));
 }

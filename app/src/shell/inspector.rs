@@ -8,13 +8,13 @@ use super::*;
 /// bottom; undocked, it moves to a window of its own.
 pub(super) struct Inspector {
     /// Drawn in its page's container, under the page, or in a window of its own while undocked.
-    frontend: Browser,
+    frontend: Page,
     docked: Cell<bool>,
     /// The front end said it is ready; until then, what to do once it is.
     ready: Cell<bool>,
     pending: RefCell<Vec<InspectorAction>>,
     /// Keeps the page's protocol messages coming to the front end.
-    _observer: Option<Registration>,
+    _observer: Option<engine::DevToolsObserver>,
 }
 
 /// What a page's developer tools do once their front end is ready.
@@ -92,7 +92,7 @@ pub(super) fn show_inspector(tab: NodeId, panel: &'static str, then: Option<Insp
 
 /// Opens a page's developer tools, docked, on `panel` if given, doing `then` once ready.
 fn open_inspector(tab: NodeId, panel: Option<&str>, then: Option<InspectorAction>) {
-    let Some(host) = PAGES.with_borrow(|pages| pages.get(&tab)?.browser.host()) else {
+    let Some(host) = PAGES.with_borrow(|pages| Some(pages.get(&tab)?.browser)) else {
         return;
     };
     let url = match panel {
@@ -100,33 +100,17 @@ fn open_inspector(tab: NodeId, panel: Option<&str>, then: Option<InspectorAction
         None => INSPECTOR_URL.to_string(),
     };
     #[cfg(target_os = "macos")]
-    let Some(parent) = crate::native::tools_view(tab_number(tab)) else {
+    let Some(view) = crate::native::tools_view(tab_number(tab)) else {
         return;
     };
-    let info = WindowInfo {
-        #[cfg(target_os = "macos")]
-        parent_view: parent,
-        // Any size: the container gives the front end its own.
-        bounds: Rect {
-            x: 0,
-            y: 0,
-            width: 800,
-            height: 600,
-        },
-        runtime_style: RuntimeStyle::ALLOY,
-        ..Default::default()
-    };
-    let Some(frontend) = browser_host_create_browser_sync(
-        Some(&info),
-        Some(&mut InspectorClient::new(tab)),
-        Some(&CefString::from(url.as_str())),
-        Some(&BrowserSettings::default()),
-        None,
-        None,
-    ) else {
+    #[cfg(not(target_os = "macos"))]
+    let view = std::ptr::null_mut();
+    // Any size: the container gives the front end its own.
+    let Some(frontend) = engine::open_page(view, &url, engine::PageKind::Inspector(tab), None)
+    else {
         return;
     };
-    let observer = host.add_dev_tools_message_observer(Some(&mut InspectorObserver::new(tab)));
+    let observer = host.observe_devtools(move |message| inspector_message(tab, message));
     INSPECTORS.with_borrow_mut(|inspectors| {
         inspectors.insert(
             tab,
@@ -156,9 +140,9 @@ fn act_in_inspector(tab: NodeId, inspector: &Inspector, action: InspectorAction)
                 "method": "DOM.getNodeForLocation",
                 "params": { "x": x, "y": y, "includeUserAgentShadowDOM": false },
             });
-            let host = PAGES.with_borrow(|pages| pages.get(&tab)?.browser.host());
-            if let Some(host) = host {
-                host.send_dev_tools_message(Some(ask.to_string().as_bytes()));
+            let page = PAGES.with_borrow(|pages| Some(pages.get(&tab)?.browser));
+            if let Some(page) = page {
+                page.send_devtools(&ask.to_string());
             }
         }
     }
@@ -170,30 +154,12 @@ pub(super) fn close_inspector(tab: NodeId) {
         return;
     };
     // Its view leaves its container (InspectorLifeSpan's do_close).
-    if let Some(host) = inspector.frontend.host() {
-        host.close_browser(1);
-    }
+    inspector.frontend.close(true);
 }
 
 /// Runs a script in a page's developer tools' front end.
 fn run_in_inspector(inspector: &Inspector, script: &str) {
-    if let Some(frame) = inspector.frontend.main_frame() {
-        frame.execute_java_script(Some(&CefString::from(script)), None, 0);
-    }
-}
-
-wrap_task! {
-    struct InspectorTask {
-        tab: NodeId,
-        kind: String,
-        data: String,
-    }
-
-    impl Task {
-        fn execute(&self) {
-            inspector_asked(self.tab, &self.kind, &self.data);
-        }
-    }
+    inspector.frontend.run_script(script);
 }
 
 /// Does what a page's developer tools' front end asked its host: send the page a protocol
@@ -204,9 +170,9 @@ fn inspector_asked(tab: NodeId, kind: &str, data: &str) {
     };
     match kind {
         "send" => {
-            let host = PAGES.with_borrow(|pages| pages.get(&tab)?.browser.host());
-            if let Some(host) = host {
-                host.send_dev_tools_message(Some(data.as_bytes()));
+            let page = PAGES.with_borrow(|pages| Some(pages.get(&tab)?.browser));
+            if let Some(page) = page {
+                page.send_devtools(data);
             }
         }
         "room" => {
@@ -243,177 +209,79 @@ fn inspector_asked(tab: NodeId, kind: &str, data: &str) {
     }
 }
 
-// The front end of a page's developer tools.
-wrap_client! {
-    struct InspectorClient {
-        tab: NodeId,
+/// Whether the front end closing leaves its page's container, which the engine would otherwise
+/// close the window of.
+pub(crate) fn inspector_closing(frontend: Page) -> bool {
+    if !frontend.is_open() {
+        return false;
     }
-
-    impl Client {
-        fn display_handler(&self) -> Option<DisplayHandler> {
-            Some(InspectorDisplay::new(self.tab))
-        }
-
-        fn load_handler(&self) -> Option<LoadHandler> {
-            Some(InspectorLoad::new())
-        }
-
-        fn life_span_handler(&self) -> Option<LifeSpanHandler> {
-            Some(InspectorLifeSpan::new())
-        }
-    }
+    let view = frontend.native_view() as usize;
+    engine::post(move || remove_tools(view));
+    true
 }
 
-wrap_life_span_handler! {
-    struct InspectorLifeSpan {}
-
-    impl LifeSpanHandler {
-        /// The front end's own windows, like its device mode's, which Chrome hosts apart, open
-        /// nowhere: never as tabs.
-        fn on_before_popup(
-            &self,
-            _browser: Option<&mut Browser>,
-            _frame: Option<&mut Frame>,
-            _popup_id: i32,
-            _target_url: Option<&CefString>,
-            _target_frame_name: Option<&CefString>,
-            _target_disposition: WindowOpenDisposition,
-            _user_gesture: i32,
-            _popup_features: Option<&PopupFeatures>,
-            _window_info: Option<&mut WindowInfo>,
-            _client: Option<&mut Option<Client>>,
-            _settings: Option<&mut BrowserSettings>,
-            _extra_info: Option<&mut Option<DictionaryValue>>,
-            _no_javascript_access: Option<&mut i32>,
-        ) -> i32 {
-            1
-        }
-
-        fn on_after_created(&self, _browser: Option<&mut Browser>) {
-            OPEN_BROWSERS.set(OPEN_BROWSERS.get() + 1);
-        }
-
-        /// The front end closing leaves its page's container, which CEF would otherwise close the
-        /// window of.
-        fn do_close(&self, browser: Option<&mut Browser>) -> i32 {
-            let Some(host) = browser.and_then(|browser| browser.host()) else {
-                return 0;
-            };
-            post_task(
-                ThreadId::UI,
-                Some(&mut RemoveTools::new(host.window_handle() as usize)),
-            );
-            1
-        }
-
-        fn on_before_close(&self, _browser: Option<&mut Browser>) {
-            browser_closed();
-        }
-    }
+/// Takes a closing front end's view out of the interface, which destroys its browser.
+fn remove_tools(view: usize) {
+    #[cfg(target_os = "macos")]
+    crate::native::tools_closed(view as *mut std::ffi::c_void);
 }
 
-wrap_task! {
-    struct RemoveTools {
-        view: usize,
+/// What the front end asks its host comes as marked console messages, only from the front end's
+/// own scripts: an extension's panel inside it never speaks for it. Whether it was one.
+pub(crate) fn inspector_console(tab: NodeId, message: &str, source: &str) -> bool {
+    if !source.starts_with("devtools://devtools/") {
+        return false;
     }
-
-    impl Task {
-        /// Takes a closing front end's view out of the interface, which destroys its browser.
-        fn execute(&self) {
-            #[cfg(target_os = "macos")]
-            crate::native::tools_closed(self.view as *mut std::ffi::c_void);
-        }
-    }
+    let Some(asked) = message.strip_prefix("\u{1}arbalete-inspector:") else {
+        return false;
+    };
+    let (kind, data) = asked.split_once(':').unwrap_or((asked, ""));
+    let kind = kind.to_string();
+    let data = data.to_string();
+    engine::post(move || inspector_asked(tab, &kind, &data));
+    true
 }
 
-wrap_display_handler! {
-    struct InspectorDisplay {
-        tab: NodeId,
-    }
-
-    impl DisplayHandler {
-        /// What the front end asks its host comes as marked console messages, only from the
-        /// front end's own scripts: an extension's panel inside it never speaks for it.
-        fn on_console_message(
-            &self,
-            _browser: Option<&mut Browser>,
-            _level: LogSeverity,
-            message: Option<&CefString>,
-            source: Option<&CefString>,
-            _line: i32,
-        ) -> i32 {
-            let source = source.map(CefString::to_string).unwrap_or_default();
-            if !source.starts_with("devtools://devtools/") {
-                return 0;
-            }
-            let message = message.map(CefString::to_string).unwrap_or_default();
-            let Some(asked) = message.strip_prefix("\u{1}arbalete-inspector:") else {
-                return 0;
-            };
-            let (kind, data) = asked.split_once(':').unwrap_or((asked, ""));
-            post_task(
-                ThreadId::UI,
-                Some(&mut InspectorTask::new(self.tab, kind.to_string(), data.to_string())),
-            );
-            1
-        }
-    }
+/// The host stands in before the front end's scripts run, under the front end's address so
+/// that its marked console messages come from there (inspector_console).
+pub(crate) fn inspector_loading(frontend: Page) {
+    frontend.run_script_at(INSPECTOR_HOST, INSPECTOR_URL);
 }
 
-wrap_load_handler! {
-    struct InspectorLoad {}
-
-    impl LoadHandler {
-        /// The host stands in before the front end's scripts run, under the front end's address
-        /// so that its marked console messages come from there (InspectorDisplay).
-        fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition_type: TransitionType) {
-            if let Some(frame) = frame.filter(|frame| frame.is_main() == 1) {
-                let host = CefString::from(INSPECTOR_HOST);
-                frame.execute_java_script(Some(&host), Some(&CefString::from(INSPECTOR_URL)), 0);
+/// Brings a page's protocol messages to its developer tools' front end.
+fn inspector_message(tab: NodeId, message: &[u8]) -> bool {
+    let Ok(message) = std::str::from_utf8(message) else {
+        return false;
+    };
+    let inspector = INSPECTORS.with_borrow(|inspectors| inspectors.get(&tab).cloned());
+    // The element at the point Inspect asked about, which the front end reveals as if
+    // picked.
+    if message.contains(&INSPECT_AT_ID.to_string()) {
+        let answer: serde_json::Value = serde_json::from_str(message).unwrap_or_default();
+        if answer["id"] == INSPECT_AT_ID {
+            let node = &answer["result"]["backendNodeId"];
+            if let (Some(inspector), false) = (inspector, node.is_null()) {
+                let event = json!({
+                    "method": "Overlay.inspectNodeRequested",
+                    "params": { "backendNodeId": node },
+                });
+                let event = serde_json::to_string(&event.to_string()).expect("a string");
+                run_in_inspector(&inspector, &format!("DevToolsAPI.dispatchMessage({event})"));
             }
+            return true;
         }
     }
-}
-
-// Brings a page's protocol messages to its developer tools' front end.
-wrap_dev_tools_message_observer! {
-    struct InspectorObserver {
-        tab: NodeId,
+    if is_app_message(message) {
+        return false;
     }
-
-    impl DevToolsMessageObserver {
-        fn on_dev_tools_message(&self, _browser: Option<&mut Browser>, message: Option<&[u8]>) -> i32 {
-            let Some(message) = message.and_then(|message| std::str::from_utf8(message).ok()) else {
-                return 0;
-            };
-            let inspector = INSPECTORS.with_borrow(|inspectors| inspectors.get(&self.tab).cloned());
-            // The element at the point Inspect asked about, which the front end reveals as if
-            // picked.
-            if message.contains(&INSPECT_AT_ID.to_string()) {
-                let answer: serde_json::Value = serde_json::from_str(message).unwrap_or_default();
-                if answer["id"] == INSPECT_AT_ID {
-                    let node = &answer["result"]["backendNodeId"];
-                    if let (Some(inspector), false) = (inspector, node.is_null()) {
-                        let event = json!({
-                            "method": "Overlay.inspectNodeRequested",
-                            "params": { "backendNodeId": node },
-                        });
-                        let event = serde_json::to_string(&event.to_string()).expect("a string");
-                        run_in_inspector(&inspector, &format!("DevToolsAPI.dispatchMessage({event})"));
-                    }
-                    return 1;
-                }
-            }
-            if is_app_message(message) {
-                return 0;
-            }
-            if let Some(inspector) = inspector {
-                let message = serde_json::to_string(message).expect("a string");
-                run_in_inspector(&inspector, &format!("DevToolsAPI.dispatchMessage({message})"));
-            }
-            1
-        }
+    if let Some(inspector) = inspector {
+        let message = serde_json::to_string(message).expect("a string");
+        run_in_inspector(
+            &inspector,
+            &format!("DevToolsAPI.dispatchMessage({message})"),
+        );
     }
+    true
 }
 
 /// Whether a page's protocol message answers one of the app's own.

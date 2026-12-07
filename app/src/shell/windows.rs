@@ -127,7 +127,7 @@ fn close_incognito(id: u32) {
         close_page(tab);
     }
     let _ = update_sidebar(|sidebar| sidebar.close_incognito(space));
-    CONTEXTS.with_borrow_mut(|contexts| contexts.remove(&profile));
+    engine::close_profile(profile);
     if let Some(incognito) = INCOGNITO.with_borrow_mut(|incognito| incognito.remove(&profile)) {
         let _ = std::fs::remove_dir_all(incognito.dir);
     }
@@ -182,18 +182,10 @@ fn open_window_at(view: WindowView, fresh: bool, incognito: Option<SpaceId>, pla
     open_main_window(id);
 }
 
-wrap_task! {
-    struct OpenCommandBar {
-        window: u32,
-    }
-
-    impl Task {
-        /// Shows the Command Bar in a window just opened from another, like Arc's.
-        fn execute(&self) {
-            focus(self.window);
-            show_overlay(true);
-        }
-    }
+/// Shows the Command Bar in a window just opened from another, like Arc's.
+fn open_command_bar(window: u32) {
+    focus(window);
+    show_overlay(true);
 }
 
 /// How far a new window opens from the one it opens from, down and right, like macOS cascades.
@@ -241,16 +233,12 @@ pub fn close() {
     for tab in inspectors {
         close_inspector(tab);
     }
-    if let Some((window, _, _)) = CHROME_PAGE.with_borrow(Clone::clone) {
+    if let Some((window, _)) = CHROME_PAGE.with_borrow(Clone::clone) {
         window.close();
     }
     expire_closed_pages(true);
-    for host in STRAYS
-        .with_borrow(Clone::clone)
-        .iter()
-        .filter_map(|browser| browser.host())
-    {
-        host.close_browser(1);
+    for stray in STRAYS.with_borrow(Clone::clone) {
+        stray.close(true);
     }
     if !CLOSING.get() {
         // Written while the sidebar still shows the focused window's view, which closing changes.
@@ -279,84 +267,19 @@ pub fn quit() {
     close();
 }
 
-wrap_app! {
-    pub struct ArbaleteApp {
-        data_dir: PathBuf,
-    }
-
-    impl App {
-        fn on_before_command_line_processing(&self, _process_type: Option<&CefString>, command_line: Option<&mut CommandLine>) {
-            let Some(command_line) = command_line else { return };
-            #[cfg(target_os = "macos")]
-            if crate::mac::mock_keychain() {
-                command_line.append_switch(Some(&CefString::from("use-mock-keychain")));
-            }
-            // Chromium keeps its key in Arbalete's own keychain item (mac::ensure_keychain_access).
-            // A switch of amenophis/cef-codecs' CEF, from build 10.
-            #[cfg(target_os = "macos")]
-            command_line.append_switch_with_value(
-                Some(&CefString::from("keychain-name")),
-                Some(&CefString::from(crate::mac::KEYCHAIN_NAME)),
-            );
-            // Sites asking to sign in reach the sign-in prompt (auth_credentials): Chrome's own
-            // prompt has no tab to show in.
-            command_line.append_switch(Some(&CefString::from("disable-chrome-login-prompt")));
-            // Sites see Arbalete next to Chromium in the client hints' brands, like Brave, and
-            // Chrome's own User-Agent, which WhatsApp Web checks. A switch of
-            // amenophis/cef-codecs' CEF, client hints only from build 6.
-            command_line.append_switch_with_value(
-                Some(&CefString::from("user-agent-brand")),
-                Some(&CefString::from(concat!("Arbalete/", env!("CARGO_PKG_VERSION")))),
-            );
-            // Opens DevTools to the editor's debug launch (.vscode/launch.json). Development builds
-            // only: the port gives full control of every profile to anything on this machine.
-            if cfg!(debug_assertions)
-                && let Ok(port) = std::env::var("ARBALETE_DEBUG_PORT")
-            {
-                command_line.append_switch_with_value(
-                    Some(&CefString::from("remote-debugging-port")),
-                    Some(&CefString::from(port.as_str())),
-                );
-            }
-        }
-
-        fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
-            Some(ArbaleteBrowserProcessHandler::new(self.data_dir.clone()))
-        }
-    }
-}
-
-wrap_browser_process_handler! {
-    struct ArbaleteBrowserProcessHandler {
-        data_dir: PathBuf,
-    }
-
-    impl BrowserProcessHandler {
-        fn on_context_initialized(&self) {
-            DATA_DIR.set(self.data_dir.clone()).expect("one context");
-            SETTINGS.set(settings::load(&self.data_dir.join(settings::FILE_NAME)));
-            apply_little_hotkey();
-            apply_shortcuts();
-            restore(self.data_dir.join(store::FILE_NAME));
-            check_archive();
-            schedule_github_folders();
-            DOWNLOADS.set(downloads::load(&self.data_dir.join(downloads::FILE_NAME)));
-            make_bridge();
-            #[cfg(target_os = "macos")]
-            open_main_window(0);
-        }
-
-        /// Each profile keeps the source a screen sharing picked, for CEF (screen_share).
-        fn on_register_custom_preferences(&self, type_: PreferencesType, registrar: Option<&mut PreferenceRegistrar>) {
-            if let (PreferencesType::REQUEST_CONTEXT, Some(registrar)) = (type_, registrar) {
-                register_source(registrar);
-            }
-        }
-
-        fn default_client(&self) -> Option<Client> {
-            Some(StrayClient::new())
-        }
-    }
+/// Loads the app's state once the engine has started, then opens the first window.
+pub fn engine_started(data_dir: &Path) {
+    DATA_DIR.set(data_dir.to_path_buf()).expect("one start");
+    SETTINGS.set(settings::load(&data_dir.join(settings::FILE_NAME)));
+    apply_little_hotkey();
+    apply_shortcuts();
+    restore(data_dir.join(store::FILE_NAME));
+    check_archive();
+    schedule_github_folders();
+    DOWNLOADS.set(downloads::load(&data_dir.join(downloads::FILE_NAME)));
+    make_bridge();
+    #[cfg(target_os = "macos")]
+    open_main_window(0);
 }
 
 /// Opens the main window `id` on macOS, the native interface making it, then makes it usable
@@ -378,19 +301,9 @@ fn open_main_window(id: u32) {
 fn window_ready(window: MainWindow) {
     #[cfg(target_os = "macos")]
     crate::mac::toolbar_shown(app_settings().show_toolbar);
-    // Below the overlay, which is added after it.
-    let reveal = place_view(no_width, 1);
-    let controller = Spot::default();
-    win().reveal_view.set(Some(reveal));
-    win().reveal.set(Some(controller));
-    let overlay = place_view(no_width, 1);
-    win().overlay_view.set(Some(overlay));
+    win().reveal.set(Some(Spot::default()));
     win().overlay.set(Some(Spot::default()));
-    let site = place_view(no_width, 1);
-    win().site_view.set(Some(site));
     win().site.set(Some(Spot::default()));
-    let theme = place_view(no_width, 1);
-    win().theme_view.set(Some(theme));
     win().theme.set(Some(Spot::default()));
     // The welcome flow shows alone: the window comes once it ends.
     let onboarding = ONBOARD_AT_LAUNCH.take();
@@ -424,7 +337,8 @@ fn window_ready(window: MainWindow) {
     // Once it has settled in front: until then, the window taking the keyboard back from the
     // Command Bar's field would close it.
     if win().fresh.take() {
-        post_delayed_task(ThreadId::UI, Some(&mut OpenCommandBar::new(win().id)), 300);
+        let window = win().id;
+        engine::post_delayed(300, move || open_command_bar(window));
     }
 }
 
@@ -540,15 +454,16 @@ pub fn window_can_close(id: u32) -> bool {
         save_at_quit();
     }
     CLOSING.set(true);
-    let hosts: Vec<_> = PAGES.with_borrow(|pages| {
+    let pages: Vec<_> = PAGES.with_borrow(|pages| {
         pages
             .values()
-            .filter_map(|live| live.browser.host())
+            .map(|live| live.browser)
+            .filter(|page| page.is_open())
             .collect()
     });
     let mut closed = true;
-    for host in hosts {
-        closed &= host.try_close_browser() == 1;
+    for page in pages {
+        closed &= page.try_close();
     }
     closed
 }
@@ -568,7 +483,7 @@ pub fn window_closed(id: u32) {
         }
         // The bridge closes last, which quits (browser_closed): closed with the pages, it could
         // quit while the windows still close their overlays, and the app crashed.
-        host.close_browser(1);
+        host.close(true);
     }
     // Once another window holds the sidebar: quitting keeps every window for the next session.
     if !CLOSING.get() {

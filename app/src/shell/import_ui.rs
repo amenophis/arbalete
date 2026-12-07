@@ -55,7 +55,7 @@ pub(super) fn show_import() {
 /// Sends the import assistant the browsers to list and the profiles to merge them into.
 pub(super) fn send_sources() {
     let detail = sources();
-    IMPORT_VIEW.with(|view| dispatch(view, "arbalete:sources", &detail.to_string()));
+    send_surface("import", "arbalete:sources", &detail.to_string());
 }
 
 /// The browsers found, as the import assistant and the welcome flow list them, and the profiles
@@ -92,10 +92,8 @@ pub(super) fn sources() -> serde_json::Value {
 /// Makes the import assistant's place, once.
 fn make_import() {
     if IMPORT.with_borrow(Option::is_none) {
-        let view = place_view(no_width, 1);
         let controller = Spot::default();
         controller.set_visible(0);
-        IMPORT_VIEW.set(Some(view));
         IMPORT.set(Some(controller));
     }
 }
@@ -143,7 +141,7 @@ pub(super) fn run_import(choices: Vec<Choice>) {
         drop(keys);
         let secrets = (cookies, passwords);
         let read = Arc::new(Mutex::new(Some((sources, found, arc, secrets))));
-        post_task(ThreadId::UI, Some(&mut ApplyImport::new(read)));
+        engine::post(move || apply_read(read));
     });
 }
 
@@ -190,18 +188,10 @@ type Secrets = (import_cookies::Found, import_passwords::Found);
 /// handed to the UI thread.
 type Read = Arc<Mutex<Option<(Vec<import::Source>, Found, ArcBoosts, Secrets)>>>;
 
-wrap_task! {
-    struct ApplyImport {
-        read: Read,
-    }
-
-    impl Task {
-        fn execute(&self) {
-            let read = self.read.lock().ok().and_then(|mut read| read.take());
-            let (sources, found, arc, secrets) = read.unwrap_or_default();
-            apply_import(sources, &found, arc, secrets);
-        }
-    }
+fn apply_read(read: Read) {
+    let read = read.lock().ok().and_then(|mut read| read.take());
+    let (sources, found, arc, secrets) = read.unwrap_or_default();
+    apply_import(sources, &found, arc, secrets);
 }
 
 /// The extensions to offer once an import is done: those found in each browser profile imported,
@@ -309,7 +299,7 @@ fn apply_import(
         IMPORT.with_borrow(|import| import.as_ref().is_some_and(|i| i.is_visible() == 1));
     if assistant && !offered.is_empty() {
         let detail = json!({ "extensions": offered });
-        IMPORT_VIEW.with(|view| dispatch(view, "arbalete:extensions", &detail.to_string()));
+        send_surface("import", "arbalete:extensions", &detail.to_string());
     } else {
         close_import();
     }

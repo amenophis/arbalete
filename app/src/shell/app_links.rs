@@ -55,15 +55,13 @@ pub(super) fn is_app_link(url: &str) -> bool {
 /// A page going to another app's link stays where it was, rather than showing an error: the link
 /// goes to macOS, once the user agrees in the permission prompt, if an app opens it. A page that
 /// only opened for the link, like a tab a sign-in opened, closes. Whether `url` was such a link.
-pub(super) fn leave_for_app(browser: &Browser, frame: &Frame, request: &Request) -> bool {
-    let url = CefString::from(&request.url()).to_string();
+pub(super) fn leave_for_app(browser: Page, frame_url: &str, main_frame: bool, url: &str) -> bool {
+    let url = url.to_string();
     if !is_app_link(&url) {
         return false;
     }
-    let page = CefString::from(&frame.url()).to_string();
-    let blank = frame.is_main() == 1
-        && (page.is_empty() || page == "about:blank")
-        && browser.can_go_back() == 0;
+    let page = frame_url.to_string();
+    let blank = main_frame && (page.is_empty() || page == "about:blank") && !browser.can_go_back();
     #[cfg(target_os = "macos")]
     let app = crate::mac::app_for_url(&url);
     #[cfg(not(target_os = "macos"))]
@@ -77,18 +75,14 @@ pub(super) fn leave_for_app(browser: &Browser, frame: &Frame, request: &Request)
     // The site asking: the page's, or for a page that just opened, the one that redirected it.
     let from = Some(page)
         .filter(|page| origin(page).is_some())
-        .or_else(|| {
-            let entry = browser.host()?.visible_navigation_entry()?;
-            Some(CefString::from(&entry.url()).to_string())
-        })
+        .or_else(|| Some(browser.visible_entry()?.url))
         .unwrap_or_default();
     // A Little Arbalete window, like a sign-in's, has no permission prompt: an alert asks.
     #[cfg(target_os = "macos")]
     if little_of(browser).is_some() {
         let site = Some(site(&from).to_string()).filter(|site| !site.is_empty());
         let site = site.unwrap_or_else(|| "A page".to_string());
-        let mut ask = AskInAlert::new(browser.clone(), url, app, site, blank);
-        post_task(ThreadId::UI, Some(&mut ask));
+        engine::post(move || ask_in_alert(browser, url, app, site, blank));
         return true;
     }
     ask_app_link(browser, &from, url, app, blank);
@@ -100,42 +94,28 @@ thread_local! {
     static ALERTING: Cell<bool> = const { Cell::new(false) };
 }
 
-wrap_task! {
-    struct AskInAlert {
-        browser: Browser,
-        url: String,
-        app: String,
-        site: String,
-        blank: bool,
+/// Once Chromium is done with the navigation, which an alert's loop would hold.
+fn ask_in_alert(browser: Page, url: String, app: String, site: String, blank: bool) {
+    if ALERTING.replace(true) {
+        return;
     }
-
-    impl Task {
-        /// Once Chromium is done with the navigation, which an alert's loop would hold.
-        fn execute(&self) {
-            if ALERTING.replace(true) {
-                return;
-            }
-            #[cfg(target_os = "macos")]
-            if crate::mac::confirm_open_app(&self.site, &self.app) {
-                crate::mac::open_in_app(&self.url);
-            }
-            ALERTING.set(false);
-            if self.blank {
-                close_blank_page(&self.browser);
-            }
-        }
+    #[cfg(target_os = "macos")]
+    if crate::mac::confirm_open_app(&site, &app) {
+        crate::mac::open_in_app(&url);
+    }
+    ALERTING.set(false);
+    if blank {
+        close_blank_page(browser);
     }
 }
 
 /// Closes a page that opened only for another app's link: its tab, once Chromium is done with its
 /// navigation, or its window or card.
-pub(super) fn close_blank_page(browser: &Browser) {
+pub(super) fn close_blank_page(browser: Page) {
     match page_tab(browser) {
         Some(tab) => post(Command::Close(Some(tab))),
         None => {
-            if let Some(host) = browser.host() {
-                host.close_browser(0);
-            }
+            browser.close(false);
         }
     }
 }

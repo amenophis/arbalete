@@ -7,8 +7,9 @@
 //! manages the profiles' extensions, through the Extensions domain amenophis/cef-codecs extends
 //! from build 7.
 
+use crate::engine::{self, Page};
 use arbalete_core::sidebar::{NodeId, ProfileId};
-use cef::*;
+
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -283,8 +284,8 @@ enum Pending {
 
 #[derive(Default)]
 struct Bridge {
-    host: Option<BrowserHost>,
-    registrations: Vec<Registration>,
+    host: Option<Page>,
+    registrations: Vec<engine::DevToolsObserver>,
     next_id: i32,
     pending: HashMap<i32, Pending>,
     /// The workers attached to, by target id.
@@ -296,7 +297,7 @@ struct Bridge {
     /// The pages, by their browser's identifier.
     contents: HashMap<i32, Content>,
     /// Each page's own DevTools observer, which asks for its target.
-    page_registrations: HashMap<i32, Registration>,
+    page_registrations: HashMap<i32, engine::DevToolsObserver>,
     /// The profiles in front, with their active tab if they have one.
     tabs: HashMap<ProfileId, Option<ActiveTab>>,
 }
@@ -343,7 +344,7 @@ thread_local! {
     /// Each profile's extensions, as their buttons show them, and its directory.
     static INSTALLED: RefCell<HashMap<ProfileId, (PathBuf, Vec<Installed>)>> = RefCell::default();
     /// The open popup's DevTools observer.
-    static POPUP: RefCell<Option<Registration>> = const { RefCell::new(None) };
+    static POPUP: RefCell<Option<engine::DevToolsObserver>> = const { RefCell::new(None) };
     /// The extensions Chromium runs but whose files were not found, read again once
     /// (reread_later).
     static REREAD: RefCell<HashSet<String>> = RefCell::default();
@@ -456,11 +457,7 @@ fn context_of(profile: ProfileId) -> Option<String> {
 /// it changed there that only its preferences tell, like Allow in Incognito.
 pub fn page_left(profile: ProfileId) {
     reload(profile);
-    post_delayed_task(
-        ThreadId::UI,
-        Some(&mut Reread::new(profile)),
-        PREFERENCES_WRITTEN_MS,
-    );
+    engine::post_delayed(PREFERENCES_WRITTEN_MS, move || reload(profile));
 }
 
 /// Reads a profile's extensions again, after their page may have changed them.
@@ -548,29 +545,13 @@ fn reread_later(profile: ProfileId, ids: Vec<String>) {
         new
     });
     if new {
-        post_delayed_task(
-            ThreadId::UI,
-            Some(&mut Reread::new(profile)),
-            PREFERENCES_WRITTEN_MS,
-        );
+        engine::post_delayed(PREFERENCES_WRITTEN_MS, move || reload(profile));
     }
 }
 
 /// How long Chromium may take to write a profile's preferences after a change: it writes them
 /// at most every 10 seconds.
 const PREFERENCES_WRITTEN_MS: i64 = 11_000;
-
-wrap_task! {
-    struct Reread {
-        profile: ProfileId,
-    }
-
-    impl Task {
-        fn execute(&self) {
-            reload(self.profile);
-        }
-    }
-}
 
 /// An extension installed into a profile's directory, from its files, in a directory named after
 /// its version: extensions loaded from a folder are not there.
@@ -611,21 +592,20 @@ pub fn popup_url(profile: ProfileId, id: &str) -> Option<String> {
 /// Prepares an extension's popup once its blank page has loaded, then loads it: the shim and its
 /// binding are installed in the page before any of its scripts runs, with the profile's active
 /// tab, and the page sizes the popup, like Chrome's, from 25 to 800 by 600 points.
-pub fn popup_created(profile: ProfileId, browser: &Browser, url: &str) {
-    let Some(host) = browser.host() else { return };
-    host.set_auto_resize_enabled(
-        1,
-        Some(&Size {
+pub fn popup_created(profile: ProfileId, browser: Page, url: &str) {
+    browser.auto_resize(
+        engine::Size {
             width: 25,
             height: 25,
-        }),
-        Some(&Size {
+        },
+        engine::Size {
             width: 800,
             height: 600,
-        }),
+        },
     );
-    let mut observer = PopupObserver::new(url.to_string());
-    let registration = host.add_dev_tools_message_observer(Some(&mut observer));
+    let popup_url = url.to_string();
+    let registration =
+        browser.observe_devtools(move |message| popup_message(browser, &popup_url, message));
     POPUP.set(registration);
     let extension = extension_id(url).unwrap_or_default();
     let state = BRIDGE.with_borrow(|bridge| bridge.state(profile, extension, true));
@@ -638,7 +618,7 @@ pub fn popup_created(profile: ProfileId, browser: &Browser, url: &str) {
         json!({ "id": 3, "method": "Page.enable" }),
         json!({ "id": 2, "method": "Page.addScriptToEvaluateOnNewDocument", "params": { "source": source } }),
     ] {
-        host.send_dev_tools_message(Some(message.to_string().as_bytes()));
+        browser.send_devtools(&message.to_string());
     }
 }
 
@@ -658,14 +638,13 @@ pub fn profile_ready(profile: ProfileId, dir: &Path) {
 
 /// Starts watching the extensions from the bridge's browser, which outlives the pages, with the
 /// first page, then learns which target each page is.
-pub fn page_created(profile: ProfileId, browser: &Browser) {
+pub fn page_created(profile: ProfileId, browser: Page) {
     crate::shell::boosts_page_created(profile, browser);
-    let Some(host) = browser.host() else { return };
     let started = BRIDGE.with_borrow(|bridge| bridge.host.is_some());
     if !started && let Some(sidebar) = crate::shell::bridge_host() {
-        let registration = sidebar.add_dev_tools_message_observer(Some(&mut BridgeObserver::new()));
+        let registration = sidebar.observe_devtools(bridge_message);
         BRIDGE.with_borrow_mut(|bridge| {
-            bridge.host = Some(sidebar.clone());
+            bridge.host = Some(sidebar);
             bridge.registrations.extend(registration);
         });
         let params = json!({ "discover": true });
@@ -675,16 +654,16 @@ pub fn page_created(profile: ProfileId, browser: &Browser) {
         );
     }
     // The page's own session answers with the page's target.
-    let page = browser.identifier();
+    let page = browser.id();
     let registration =
-        host.add_dev_tools_message_observer(Some(&mut ContentObserver::new(profile, page)));
+        browser.observe_devtools(move |message| content_message(profile, browser, message));
     BRIDGE.with_borrow_mut(|bridge| {
         if let Some(registration) = registration {
             bridge.page_registrations.insert(page, registration);
         }
     });
     let message = json!({ "id": CONTENT_INFO, "method": "Target.getTargetInfo" });
-    host.send_dev_tools_message(Some(message.to_string().as_bytes()));
+    browser.send_devtools(&message.to_string());
 }
 
 /// Forgets a page as its browser closes.
@@ -739,10 +718,10 @@ fn send(mut message: Value, pending: Option<Pending>) {
         if let Some(pending) = pending {
             bridge.pending.insert(id, pending);
         }
-        bridge.host.clone()
+        bridge.host
     });
     if let Some(host) = host {
-        host.send_dev_tools_message(Some(message.to_string().as_bytes()));
+        host.send_devtools(&message.to_string());
     }
 }
 
@@ -977,7 +956,7 @@ fn tab_id(page: i32, tab_id: Option<i64>) {
 #[derive(Clone)]
 enum Caller {
     Worker(String),
-    Popup(BrowserHost, String),
+    Popup(Page, String),
 }
 
 impl Caller {
@@ -988,7 +967,7 @@ impl Caller {
             Self::Worker(session) => send_in(session, "Runtime.evaluate", params, None),
             Self::Popup(host, _) => {
                 let message = json!({ "id": crate::shell::unanswered_id(), "method": "Runtime.evaluate", "params": params });
-                host.send_dev_tools_message(Some(message.to_string().as_bytes()));
+                host.send_devtools(&message.to_string());
             }
         }
     }
@@ -1076,7 +1055,7 @@ struct StoreInstall {
     queue: VecDeque<(ProfileId, String)>,
     tab: Option<NodeId>,
     /// The tab's page, once loaded, which moves on to the next store page.
-    page: Option<Browser>,
+    page: Option<Page>,
     /// The store's button was pressed for the first one: Chromium is asking.
     pressed: bool,
 }
@@ -1085,7 +1064,7 @@ thread_local! {
     static STORE_INSTALL: RefCell<Option<StoreInstall>> = const { RefCell::new(None) };
     /// The store page's observer, kept until the next: dropped from its own callback, where the
     /// answer comes, it would free itself while running.
-    static STORE_OBSERVER: RefCell<Option<Registration>> = const { RefCell::new(None) };
+    static STORE_OBSERVER: RefCell<Option<engine::DevToolsObserver>> = const { RefCell::new(None) };
     /// Extensions installed without asking, with the patched CEF, one after the other.
     static SILENT: RefCell<VecDeque<(ProfileId, String)>> = const { RefCell::new(VecDeque::new()) };
     /// Chromium is installing the first of them.
@@ -1104,7 +1083,7 @@ pub fn install_from_store(extensions: Vec<(ProfileId, String)>) {
     if extensions.is_empty() {
         return;
     }
-    if silent_install().is_some() {
+    if engine::installs_silently() {
         let start = SILENT.with_borrow_mut(|queue| {
             let start = queue.is_empty();
             queue.extend(extensions);
@@ -1151,65 +1130,10 @@ pub fn installing_from_store() -> bool {
     STORE_INSTALL.with_borrow(Option::is_some) || SILENT.with_borrow(|queue| !queue.is_empty())
 }
 
-/// The patched CEF's install from the Chrome Web Store without asking (amenophis/cef-builds,
-/// `silent-webstore-install.patch`): of the profile whose web data is in `cache_path`, the
-/// extension `extension_id`; `done` then runs once on the UI thread with `context` and 0 for
-/// success. It returns 0 if it cannot start.
-type SilentInstall = unsafe extern "C" fn(
-    cache_path: *const std::ffi::c_char,
-    extension_id: *const std::ffi::c_char,
-    done: extern "C" fn(context: *mut std::ffi::c_void, result: std::ffi::c_int),
-    context: *mut std::ffi::c_void,
-) -> std::ffi::c_int;
-
-/// The patched CEF's silent install, if the app runs on it: the official CEF has none.
-fn silent_install() -> Option<SilentInstall> {
-    static FOUND: std::sync::OnceLock<Option<SilentInstall>> = std::sync::OnceLock::new();
-    *FOUND.get_or_init(find_silent_install)
-}
-
-#[cfg(target_os = "macos")]
-fn find_silent_install() -> Option<SilentInstall> {
-    use std::ffi::{CString, c_char, c_int, c_void};
-    use std::os::unix::ffi::OsStrExt;
-    unsafe extern "C" {
-        fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
-        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-    }
-    const RTLD_LAZY: c_int = 0x1;
-    const RTLD_NOLOAD: c_int = 0x10;
-    // The framework main loaded, by the same path (cef::library_loader).
-    let exe = std::env::current_exe().ok()?;
-    let framework = exe
-        .parent()?
-        .join("../Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework")
-        .canonicalize()
-        .ok()?;
-    let path = CString::new(framework.as_os_str().as_bytes()).ok()?;
-    // SAFETY: NOLOAD only finds the framework already loaded, which stays loaded until the app ends.
-    let framework = unsafe { dlopen(path.as_ptr(), RTLD_LAZY | RTLD_NOLOAD) };
-    if framework.is_null() {
-        return None;
-    }
-    // SAFETY: a symbol of a loaded image, looked up by a NUL-terminated name.
-    let symbol = unsafe { dlsym(framework, c"arbalete_install_webstore_extension".as_ptr()) };
-    // SAFETY: the patch exports it with this signature.
-    (!symbol.is_null())
-        .then(|| unsafe { std::mem::transmute::<*mut c_void, SilentInstall>(symbol) })
-}
-
-#[cfg(not(target_os = "macos"))]
-fn find_silent_install() -> Option<SilentInstall> {
-    None
-}
-
 /// Installs the first extension of the silent queue, once its profile's web data is open (a
 /// profile just imported opens it first: profile_ready goes on), then the next from its answer.
 fn install_silently() {
-    let Some(install) = silent_install() else {
-        return;
-    };
-    if SILENT_RUNNING.get() {
+    if !engine::installs_silently() || SILENT_RUNNING.get() {
         return;
     }
     loop {
@@ -1221,24 +1145,8 @@ fn install_silently() {
         let Some(dir) = crate::shell::opened_web_data(profile) else {
             return;
         };
-        let (Some(dir), Ok(id_text)) = (
-            dir.to_str()
-                .and_then(|dir| std::ffi::CString::new(dir).ok()),
-            std::ffi::CString::new(id.as_str()),
-        ) else {
-            SILENT.with_borrow_mut(VecDeque::pop_front);
-            continue;
-        };
-        // SAFETY: NUL-terminated strings that outlive the call, which copies them.
-        let started = unsafe {
-            install(
-                dir.as_ptr(),
-                id_text.as_ptr(),
-                silent_done,
-                std::ptr::null_mut(),
-            )
-        };
-        if started == 1 {
+        let started = engine::install_silently(&dir, &id, silent_done);
+        if started {
             SILENT_RUNNING.set(true);
             return;
         }
@@ -1249,24 +1157,14 @@ fn install_silently() {
 
 /// Chromium installed the first extension of the silent queue, or could not: the next one goes,
 /// out of Chromium's callback.
-extern "C" fn silent_done(_context: *mut std::ffi::c_void, result: std::ffi::c_int) {
+fn silent_done(result: i32) {
     SILENT_RUNNING.set(false);
     if let Some((_, id)) = SILENT.with_borrow_mut(VecDeque::pop_front)
         && result != 0
     {
         eprintln!("cannot install the extension {id}: Chromium's result {result}");
     }
-    post_task(ThreadId::UI, Some(&mut InstallSilently::new()));
-}
-
-wrap_task! {
-    struct InstallSilently {}
-
-    impl Task {
-        fn execute(&self) {
-            install_silently();
-        }
-    }
+    engine::post(install_silently);
 }
 
 /// Opens the first extension's store page in a tab of its profile, or ends with none left.
@@ -1292,15 +1190,13 @@ fn open_store_tab() {
 /// A tab's page loaded: the store page of the extension to install, its "Add to Chrome" button
 /// is pressed, with a user gesture for Chromium to ask. Google's consent page, which comes first
 /// in a new profile, is the user's to answer.
-pub fn store_page_loaded(tab: NodeId, browser: &Browser) {
-    let Some(host) = browser.host() else { return };
+pub fn store_page_loaded(tab: NodeId, browser: Page) {
     let id = STORE_INSTALL.with_borrow_mut(|install| {
         let install = install
             .as_mut()
             .filter(|install| install.tab == Some(tab))?;
-        install.page = Some(browser.clone());
-        let url = browser.main_frame().map(|frame| frame.url());
-        let url = url.map(|url| CefString::from(&url).to_string())?;
+        install.page = Some(browser);
+        let url = browser.url()?;
         if install.pressed || !url.starts_with(STORE_DETAIL) {
             return None;
         }
@@ -1308,13 +1204,13 @@ pub fn store_page_loaded(tab: NodeId, browser: &Browser) {
         install.queue.front().map(|(_, id)| id.clone())
     });
     let Some(id) = id else { return };
-    let registration = host.add_dev_tools_message_observer(Some(&mut StoreObserver::new()));
+    let registration = browser.observe_devtools(store_message);
     STORE_OBSERVER.set(registration);
     let id = serde_json::to_string(&id).expect("a string");
     let expression = STORE_INSTALL_SCRIPT.replace("$ID", &id);
     let params = json!({ "expression": expression, "awaitPromise": true, "userGesture": true, "returnByValue": true });
     let message = json!({ "id": STORE_PRESS, "method": "Runtime.evaluate", "params": params });
-    host.send_dev_tools_message(Some(message.to_string().as_bytes()));
+    browser.send_devtools(&message.to_string());
 }
 
 /// The first extension is installed, or not: the tab moves on to the next one's store page, a
@@ -1325,16 +1221,15 @@ fn install_next() {
         let (done, _) = install.queue.pop_front()?;
         let next = install.queue.front().cloned();
         install.pressed = false;
-        Some((done, next, install.tab, install.page.clone()))
+        Some((done, next, install.tab, install.page))
     });
     let Some((done, next, tab, page)) = next else {
         return;
     };
-    let frame = page.as_ref().and_then(Browser::main_frame);
-    match (next, frame) {
-        (Some((profile, id)), Some(frame)) if profile == done && tab.is_some() => {
-            let url = format!("{STORE_DETAIL}{id}");
-            frame.load_url(Some(&CefString::from(url.as_str())));
+    let page = page.filter(|page| page.is_open());
+    match (next, page) {
+        (Some((profile, id)), Some(page)) if profile == done && tab.is_some() => {
+            page.load(&format!("{STORE_DETAIL}{id}"));
         }
         (next, _) => {
             // Forgotten first: the tab closing is not the user stopping the installs.
@@ -1359,7 +1254,7 @@ fn install_next() {
 /// The user closed the store's tab: the extensions left are not installed.
 fn store_page_closed(page: i32) {
     let closed = STORE_INSTALL.with_borrow(|install| {
-        let page = install.as_ref()?.page.as_ref()?.identifier() == page;
+        let page = install.as_ref()?.page.as_ref()?.id() == page;
         Some(page)
     });
     if closed == Some(true) {
@@ -1368,28 +1263,13 @@ fn store_page_closed(page: i32) {
     }
 }
 
-wrap_dev_tools_message_observer! {
-    struct StoreObserver {}
-
-    impl DevToolsMessageObserver {
-        fn on_dev_tools_message(&self, _browser: Option<&mut Browser>, message: Option<&[u8]>) -> i32 {
-            // Later: moving on may close the tab, and this observer with it.
-            if parse(message).is_some_and(|m| m["id"] == STORE_PRESS) {
-                post_task(ThreadId::UI, Some(&mut InstallNext::new()));
-            }
-            0
-        }
+/// Moves on once the Web Store's button was pressed.
+fn store_message(message: &[u8]) -> bool {
+    // Later: moving on may close the tab, and this observer with it.
+    if parse(message).is_some_and(|m| m["id"] == STORE_PRESS) {
+        engine::post(install_next);
     }
-}
-
-wrap_task! {
-    struct InstallNext {}
-
-    impl Task {
-        fn execute(&self) {
-            install_next();
-        }
-    }
+    false
 }
 
 /// What Chromium asks the user about in the app's Chrome-style window, where only it can: an
@@ -1405,7 +1285,7 @@ thread_local! {
     static CHROME_TASK: RefCell<Option<ChromeTask>> = const { RefCell::new(None) };
     /// The window's observer, kept until the window closes: dropped from its own callback, where
     /// the answer comes, it would free itself while running.
-    static CHROME_TASK_OBSERVER: RefCell<Option<Registration>> = const { RefCell::new(None) };
+    static CHROME_TASK_OBSERVER: RefCell<Option<engine::DevToolsObserver>> = const { RefCell::new(None) };
 }
 
 /// Whether Chromium asks the user for a request of the extension popup's.
@@ -1453,20 +1333,19 @@ pub fn uninstall(profile: ProfileId, id: &str) {
 
 /// Asks Chromium, with a user gesture, once the window's page has loaded: Chromium shows its
 /// prompt in it.
-pub fn chrome_task_page_loaded(browser: &Browser) {
-    let Some(host) = browser.host() else { return };
+pub fn chrome_task_page_loaded(browser: Page) {
     let action = CHROME_TASK.with_borrow(|task| {
         let permissions = &task.as_ref()?.permissions;
         Some(format!("chrome.permissions.request({permissions})"))
     });
     let Some(action) = action else { return };
-    let registration = host.add_dev_tools_message_observer(Some(&mut ChromeTaskObserver::new()));
+    let registration = browser.observe_devtools(chrome_task_message);
     CHROME_TASK_OBSERVER.set(registration);
     // The manifest's text would show under the prompt.
     let expression = format!("document.body.textContent = ''; {action}");
     let params = json!({ "expression": expression, "awaitPromise": true, "userGesture": true, "returnByValue": true });
     let message = json!({ "id": 1, "method": "Runtime.evaluate", "params": params });
-    host.send_dev_tools_message(Some(message.to_string().as_bytes()));
+    browser.send_devtools(&message.to_string());
 }
 
 /// Ends the task with the user's answer, `value`, and closes the window.
@@ -1498,17 +1377,11 @@ pub fn chrome_task_window_closed() {
     CHROME_TASK_OBSERVER.set(None);
 }
 
-wrap_dev_tools_message_observer! {
-    struct ChromeTaskObserver {}
-
-    impl DevToolsMessageObserver {
-        fn on_dev_tools_message(&self, _browser: Option<&mut Browser>, message: Option<&[u8]>) -> i32 {
-            if let Some(message) = parse(message).filter(|m| m["id"] == 1) {
-                finish_chrome_task(&message["result"]["result"]["value"]);
-            }
-            0
-        }
+fn chrome_task_message(message: &[u8]) -> bool {
+    if let Some(message) = parse(message).filter(|m| m["id"] == 1) {
+        finish_chrome_task(&message["result"]["result"]["value"]);
     }
+    false
 }
 
 /// Runs what an extension's shim asks for, through its binding: in a popup, closing it too.
@@ -1624,87 +1497,72 @@ fn content_info(profile: ProfileId, page: i32, message: &Value) {
     );
 }
 
-fn parse(message: Option<&[u8]>) -> Option<Value> {
-    serde_json::from_slice(message?).ok()
+fn parse(message: &[u8]) -> Option<Value> {
+    serde_json::from_slice(message).ok()
 }
 
-wrap_dev_tools_message_observer! {
-    struct BridgeObserver {}
-
-    impl DevToolsMessageObserver {
-        // Not handled here: CEF still dispatches the message to the other observers.
-        fn on_dev_tools_message(&self, _browser: Option<&mut Browser>, message: Option<&[u8]>) -> i32 {
-            if let Some(message) = parse(message) {
-                message_received(&message);
-            }
-            0
-        }
+/// Not handled here: the engine still gives the message to the other observers.
+fn bridge_message(message: &[u8]) -> bool {
+    if let Some(message) = parse(message) {
+        message_received(&message);
     }
+    false
 }
 
-wrap_dev_tools_message_observer! {
-    struct PopupObserver {
-        url: String,
+/// What an extension's popup `popup`, on the extension's page `url`, tells.
+fn popup_message(popup: Page, url: &str, message: &[u8]) -> bool {
+    let Some(message) = parse(message) else {
+        return false;
+    };
+    // Only the extension's own page may call: not a web page the popup went to.
+    if message["method"] == "Runtime.bindingCalled"
+        && let Some(extension) = extension_id(url)
+        && popup
+            .url()
+            .is_some_and(|page| page.starts_with(&format!("chrome-extension://{extension}/")))
+    {
+        let caller = Caller::Popup(popup, extension.to_string());
+        binding_called(
+            message["params"]["payload"].as_str().unwrap_or_default(),
+            caller,
+        );
     }
-
-    impl DevToolsMessageObserver {
-        fn on_dev_tools_message(&self, browser: Option<&mut Browser>, message: Option<&[u8]>) -> i32 {
-            let Some(message) = parse(message) else { return 0 };
-            // Only the extension's own page may call: not a web page the popup went to.
-            if message["method"] == "Runtime.bindingCalled"
-                && let Some(extension) = extension_id(&self.url)
-                && let Some(frame) = browser.as_deref().and_then(Browser::main_frame)
-                && CefString::from(&frame.url()).to_string().starts_with(&format!("chrome-extension://{extension}/"))
-                && let Some(host) = browser.as_deref().and_then(Browser::host)
-            {
-                let caller = Caller::Popup(host, extension.to_string());
-                binding_called(message["params"]["payload"].as_str().unwrap_or_default(), caller);
-            }
-            // The shim is added for new documents: the popup's may load.
-            if message["id"] == 2
-                && let Some(frame) = browser.and_then(|browser| browser.main_frame())
-            {
-                frame.load_url(Some(&CefString::from(self.url.as_str())));
-            }
-            0
-        }
+    // The shim is added for new documents: the popup's may load.
+    if message["id"] == 2 {
+        popup.load(url);
     }
+    false
 }
 
-wrap_dev_tools_message_observer! {
-    struct ContentObserver {
-        profile: ProfileId,
-        page: i32,
+/// What a page of `profile` tells the extensions and the shell.
+fn content_message(profile: ProfileId, browser: Page, message: &[u8]) -> bool {
+    let page = browser.id();
+    let Some(message) = parse(message) else {
+        return false;
+    };
+    crate::shell::page_sound(browser, &message);
+    crate::shell::picture_message(browser, &message);
+    // The sessions of the page's frames of other sites only tell of sound.
+    if !message["sessionId"].is_null() {
+        return false;
     }
-
-    impl DevToolsMessageObserver {
-        fn on_dev_tools_message(&self, browser: Option<&mut Browser>, message: Option<&[u8]>) -> i32 {
-            let Some(message) = parse(message) else { return 0 };
-            if let Some(browser) = browser {
-                crate::shell::page_sound(browser, &message);
-                crate::shell::picture_message(browser, &message);
-            }
-            // The sessions of the page's frames of other sites only tell of sound.
-            if !message["sessionId"].is_null() {
-                return 0;
-            }
-            if message["id"] == CONTENT_INFO {
-                content_info(self.profile, self.page, &message);
-            } else if message["id"] == PLAYING {
-                let playing = message["result"]["result"]["value"].as_bool().unwrap_or(false);
-                crate::shell::page_playing(self.page, playing);
-            } else if message["id"] == SNAPSHOT
-                && let Some(jpeg) = message["result"]["data"].as_str()
-            {
-                crate::shell::page_snapshot(self.page, jpeg);
-            } else if message["id"] == TOP_COLOR
-                && let Some(color) = message["result"]["result"]["value"].as_str()
-            {
-                crate::shell::page_top_color(self.page, color);
-            }
-            0
-        }
+    if message["id"] == CONTENT_INFO {
+        content_info(profile, page, &message);
+    } else if message["id"] == PLAYING {
+        let playing = message["result"]["result"]["value"]
+            .as_bool()
+            .unwrap_or(false);
+        crate::shell::page_playing(page, playing);
+    } else if message["id"] == SNAPSHOT
+        && let Some(jpeg) = message["result"]["data"].as_str()
+    {
+        crate::shell::page_snapshot(page, jpeg);
+    } else if message["id"] == TOP_COLOR
+        && let Some(color) = message["result"]["result"]["value"].as_str()
+    {
+        crate::shell::page_top_color(page, color);
     }
+    false
 }
 
 #[cfg(test)]

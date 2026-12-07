@@ -8,7 +8,7 @@ use super::*;
 /// Puts a tab's page just hidden in Picture in Picture, once the app is done laying out: a page
 /// only hidden while a split is laid out again shows again before.
 pub(super) fn page_hidden(tab: NodeId) {
-    post_task(ThreadId::UI, Some(&mut EnterPicture::new(tab)));
+    engine::post(move || enter_hidden_picture(tab));
 }
 
 /// Closes the page's Picture in Picture window with its page, like Chromium's.
@@ -17,17 +17,16 @@ const CLOSE_PICTURE_WITH_PAGE: &str =
 
 /// Closes a tab's page's Picture in Picture window with it, in its documents to come and its
 /// current one.
-pub(super) fn picture_page_created(browser: &Browser) {
-    let Some(host) = browser.host() else { return };
+pub(super) fn picture_page_created(browser: Page) {
     // New documents run the scripts added for them only while the Page domain is enabled.
     let params = json!({ "source": CLOSE_PICTURE_WITH_PAGE, "runImmediately": true });
     for message in [
         json!({ "id": unanswered_id(), "method": "Page.enable" }),
         json!({ "id": unanswered_id(), "method": "Page.addScriptToEvaluateOnNewDocument", "params": params }),
     ] {
-        host.send_dev_tools_message(Some(message.to_string().as_bytes()));
+        browser.send_devtools(&message.to_string());
     }
-    watch_back(&host);
+    watch_back(browser);
 }
 
 /// The binding through which a page's main frame tells that its video left Chromium's floating
@@ -46,26 +45,26 @@ const WATCH_BACK: &str = r#"addEventListener("leavepictureinpicture", ({ target 
 
 /// Starts watching a page's main frame for its video coming back by the floating window's back
 /// to tab button, in its documents to come and its current one.
-fn watch_back(host: &BrowserHost) {
+fn watch_back(host: Page) {
     let script = json!({ "source": WATCH_BACK, "worldName": BACK_WORLD, "runImmediately": true });
     let message = json!({ "id": unanswered_id(), "method": "Page.addScriptToEvaluateOnNewDocument", "params": script });
-    host.send_dev_tools_message(Some(message.to_string().as_bytes()));
+    host.send_devtools(&message.to_string());
     bind_back(host);
 }
 
 /// Gives the watch's world in the page's current documents its binding, which a new document
 /// gets only so (picture_message), as the Runtime domain stays disabled (sound::bind).
-fn bind_back(host: &BrowserHost) {
+fn bind_back(host: Page) {
     let binding = json!({ "name": BACK_BINDING, "executionContextName": BACK_WORLD });
     let message =
         json!({ "id": unanswered_id(), "method": "Runtime.addBinding", "params": binding });
-    host.send_dev_tools_message(Some(message.to_string().as_bytes()));
+    host.send_devtools(&message.to_string());
 }
 
 /// Learns from a message of a page's DevTools session that its video came back by the floating
 /// window's back to tab button: like Chromium's, the app comes to the front with its tab. Not
 /// for a tab already in front, whose video the app itself takes back.
-pub fn picture_message(browser: &Browser, message: &serde_json::Value) {
+pub fn picture_message(browser: Page, message: &serde_json::Value) {
     if message["id"]
         .as_i64()
         .is_some_and(|id| PICTURE_IDS.contains(&id))
@@ -84,11 +83,8 @@ pub fn picture_message(browser: &Browser, message: &serde_json::Value) {
         }
         return;
     }
-    if message["method"] == "Page.frameNavigated"
-        && message["sessionId"].is_null()
-        && let Some(host) = browser.host()
-    {
-        bind_back(&host);
+    if message["method"] == "Page.frameNavigated" && message["sessionId"].is_null() {
+        bind_back(browser);
     }
     if message["method"] != "Runtime.bindingCalled"
         || message["params"]["name"] != BACK_BINDING
@@ -214,13 +210,13 @@ pub(super) fn picture_shown_back() {
     );
     let expression = format!("{PICTURE_STEPS}__arbalete_picture_step(__arbalete_picture_back)");
     for tab in window_tabs() {
-        let Some(host) = PAGES.with_borrow(|pages| pages.get(&tab)?.browser.host()) else {
+        let Some(host) = PAGES.with_borrow(|pages| Some(pages.get(&tab)?.browser)) else {
             continue;
         };
         let params =
             json!({ "expression": expression, "awaitPromise": true, "returnByValue": true });
         let message = json!({ "id": picture_id(), "method": "Runtime.evaluate", "params": params });
-        host.send_dev_tools_message(Some(message.to_string().as_bytes()));
+        host.send_devtools(&message.to_string());
     }
 }
 
@@ -246,7 +242,7 @@ pub(super) fn allow_picture(site: String, on: bool) {
 /// still in sight beside another app's keeps it, and one behind another of Arbalete's windows
 /// too. Seeing the window again takes it back (picture_shown_back).
 pub(super) fn app_left(window: u32, away: bool) {
-    post_task(ThreadId::UI, Some(&mut LeftApp::new(window, away)));
+    engine::post(move || left_app(window, away));
 }
 
 /// Opens a tab's page's Picture in Picture window, as ENTER_PICTURE does, unless the user turned
@@ -263,7 +259,7 @@ fn enter_picture(tab: NodeId, call: bool) {
         eprintln!("picture: not floating, turned off for all sites or this one");
         return;
     }
-    let Some(host) = PAGES.with_borrow(|pages| pages.get(&tab)?.browser.host()) else {
+    let Some(host) = PAGES.with_borrow(|pages| Some(pages.get(&tab)?.browser)) else {
         return;
     };
     let expression = format!(
@@ -274,57 +270,40 @@ fn enter_picture(tab: NodeId, call: bool) {
         "expression": expression, "userGesture": true, "awaitPromise": true, "returnByValue": true,
     });
     let message = json!({ "id": picture_id(), "method": "Runtime.evaluate", "params": params });
-    host.send_dev_tools_message(Some(message.to_string().as_bytes()));
+    host.send_devtools(&message.to_string());
 }
 
-wrap_task! {
-    struct EnterPicture {
-        tab: NodeId,
-    }
-
-    impl Task {
-        fn execute(&self) {
-            let call = PAGES.with_borrow(|pages| {
-                let live = pages.get(&self.tab).filter(|live| live.hidden_since.is_some())?;
-                Some(live.capturing)
-            });
-            if let Some(call) = call {
-                enter_picture(self.tab, call);
-            }
-        }
+fn enter_hidden_picture(tab: NodeId) {
+    let call = PAGES.with_borrow(|pages| {
+        let live = pages.get(&tab).filter(|live| live.hidden_since.is_some())?;
+        Some(live.capturing)
+    });
+    if let Some(call) = call {
+        enter_picture(tab, call);
     }
 }
 
-wrap_task! {
-    struct LeftApp {
-        window: u32,
-        away: bool,
+fn left_app(window: u32, away: bool) {
+    #[cfg(target_os = "macos")]
+    if crate::mac::app_active() && !away {
+        eprintln!("picture: window {} stays, Arbalete is in front", window);
+        return;
     }
-
-    impl Task {
-        fn execute(&self) {
-            #[cfg(target_os = "macos")]
-            if crate::mac::app_active() && !self.away {
-                eprintln!("picture: window {} stays, Arbalete is in front", self.window);
-                return;
-            }
-            // Back in sight before its turn, as the window comes back during a switch.
-            let current = FOCUSED.get();
-            if window_by_id(self.window).is_none()
-                || !OUT_OF_SIGHT.with_borrow(|windows| windows.contains(&self.window))
-            {
-                eprintln!("picture: window {} stays, back in sight", self.window);
-                return;
-            }
-            eprintln!("picture: floating the video of window {}", self.window);
-            focus(self.window);
-            let tabs = window_tabs();
-            focus(current);
-            // A call's page shows its own window only as its tab is left: its video stays.
-            for tab in tabs {
-                enter_picture(tab, false);
-            }
-        }
+    // Back in sight before its turn, as the window comes back during a switch.
+    let current = FOCUSED.get();
+    if window_by_id(window).is_none()
+        || !OUT_OF_SIGHT.with_borrow(|windows| windows.contains(&window))
+    {
+        eprintln!("picture: window {} stays, back in sight", window);
+        return;
+    }
+    eprintln!("picture: floating the video of window {}", window);
+    focus(window);
+    let tabs = window_tabs();
+    focus(current);
+    // A call's page shows its own window only as its tab is left: its video stays.
+    for tab in tabs {
+        enter_picture(tab, false);
     }
 }
 
@@ -337,7 +316,7 @@ struct Picture {
     popup: i32,
     /// The tab whose page opened it.
     tab: NodeId,
-    browser: Option<Browser>,
+    browser: Option<Page>,
 }
 
 #[cfg(target_os = "macos")]
@@ -354,33 +333,12 @@ const PICTURE_SIZE: (i32, i32) = (400, 300);
 /// Opens a Picture in Picture window for a tab's page, `opener`, and makes CEF's popup `popup`
 /// its page; none for a page not a tab's.
 #[cfg(target_os = "macos")]
-pub(super) fn open_picture(
-    opener: &Browser,
-    popup: i32,
-    window_info: &mut WindowInfo,
-    client: &mut Option<Client>,
-) -> bool {
-    let Some(tab) = page_tab(opener) else {
-        return false;
-    };
+pub(super) fn open_picture(opener: Page, popup: i32) -> Option<engine::Popup> {
+    let tab = page_tab(opener)?;
     let id = NEXT_PICTURE.get();
     NEXT_PICTURE.set(id + 1);
     let (width, height) = PICTURE_SIZE;
-    let Some(view) = crate::native::open_picture(id, width, height) else {
-        return false;
-    };
-    *window_info = WindowInfo {
-        parent_view: view,
-        bounds: Rect {
-            x: 0,
-            y: 0,
-            width,
-            height,
-        },
-        runtime_style: RuntimeStyle::ALLOY,
-        ..Default::default()
-    };
-    *client = Some(PictureClient::new(id));
+    let view = crate::native::open_picture(id, width, height)?;
     PICTURES.with_borrow_mut(|pictures| {
         pictures.push(Picture {
             id,
@@ -389,7 +347,12 @@ pub(super) fn open_picture(
             browser: None,
         })
     });
-    true
+    Some(engine::Popup::In {
+        view,
+        width,
+        height,
+        kind: engine::PageKind::Picture(id),
+    })
 }
 
 /// A popup CEF did not make after all leaves its window.
@@ -410,10 +373,10 @@ pub(super) fn picture_aborted(popup: i32) {
 /// closes the window.
 #[cfg(target_os = "macos")]
 pub fn picture_can_close(id: u32) -> bool {
-    let Some(host) = picture_host(id) else {
+    let Some(page) = picture_page(id) else {
         return true;
     };
-    host.close_browser(0);
+    page.close(false);
     false
 }
 
@@ -425,94 +388,51 @@ pub fn picture_back(id: u32) {
     if let Some(tab) = tab.filter(|&tab| tab_url(tab).is_some()) {
         tab_to_front(tab);
     }
-    if let Some(host) = picture_host(id) {
-        host.close_browser(0);
+    if let Some(page) = picture_page(id) {
+        page.close(false);
     }
 }
 
 /// Shows a tab in front and closes its Picture in Picture windows, like their back to tab button;
 /// but the one showing `asking`'s page, whose request would go with it.
 #[cfg(target_os = "macos")]
-pub(super) fn back_to_tab(tab: NodeId, asking: &Browser) {
+pub(super) fn back_to_tab(tab: NodeId, asking: Page) {
     tab_to_front(tab);
-    let hosts: Vec<_> = PICTURES.with_borrow(|pictures| {
+    let pages: Vec<_> = PICTURES.with_borrow(|pictures| {
         pictures
             .iter()
             .filter(|p| p.tab == tab)
-            .filter_map(|p| p.browser.as_ref())
-            .filter(|browser| browser.identifier() != asking.identifier())
-            .filter_map(Browser::host)
+            .filter_map(|p| p.browser)
+            .filter(|&page| page != asking)
             .collect()
     });
-    for host in hosts {
-        host.close_browser(0);
+    for page in pages {
+        page.close(false);
     }
 }
 
 #[cfg(target_os = "macos")]
-fn picture_host(id: u32) -> Option<BrowserHost> {
-    PICTURES.with_borrow(|pictures| {
-        pictures
-            .iter()
-            .find(|p| p.id == id)?
-            .browser
-            .as_ref()?
-            .host()
-    })
-}
-
-// A Picture in Picture window's page, which its opener fills.
-#[cfg(target_os = "macos")]
-wrap_client! {
-    struct PictureClient {
-        id: u32,
-    }
-
-    impl Client {
-        fn life_span_handler(&self) -> Option<LifeSpanHandler> {
-            Some(PictureLifeSpan::new(self.id))
-        }
-
-        /// Its page asks like its opener's, like Google Meet's button to share the screen.
-        fn permission_handler(&self) -> Option<PermissionHandler> {
-            Some(ContentPermissions::new())
-        }
-
-        fn display_handler(&self) -> Option<DisplayHandler> {
-            Some(PictureDisplay::new())
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-wrap_display_handler! {
-    struct PictureDisplay {}
-
-    impl DisplayHandler {
-        /// Its page sharing the screen shows the bar to end it, like its opener's.
-        fn on_media_access_change(&self, browser: Option<&mut Browser>, _has_video_access: i32, _has_audio_access: i32) {
-            if let Some(browser) = browser {
-                media_changed(browser);
-            }
-        }
-    }
+fn picture_page(id: u32) -> Option<Page> {
+    PICTURES
+        .with_borrow(|pictures| pictures.iter().find(|p| p.id == id)?.browser)
+        .filter(|page| page.is_open())
 }
 
 /// The tab whose page opened the Picture in Picture window showing `browser`'s page, if it
 /// shows in one.
 #[cfg(target_os = "macos")]
-pub(super) fn picture_opener(browser: &Browser) -> Option<NodeId> {
-    let id = browser.identifier();
+pub(super) fn picture_opener(browser: Page) -> Option<NodeId> {
+    let id = browser.id();
     PICTURES.with_borrow(|pictures| {
         pictures
             .iter()
-            .find(|p| p.browser.as_ref().is_some_and(|b| b.identifier() == id))
+            .find(|p| p.browser.as_ref().is_some_and(|b| b.id() == id))
             .map(|p| p.tab)
     })
 }
 
 /// A tab's page's, or, for a Picture in Picture window's page, its opener's tab.
-pub(super) fn owning_tab(browser: &Browser) -> Option<NodeId> {
+pub(super) fn owning_tab(browser: Page) -> Option<NodeId> {
     #[cfg(target_os = "macos")]
     if let Some(tab) = picture_opener(browser) {
         return Some(tab);
@@ -520,45 +440,31 @@ pub(super) fn owning_tab(browser: &Browser) -> Option<NodeId> {
     page_tab(browser)
 }
 
+/// A Picture in Picture window's page was made.
 #[cfg(target_os = "macos")]
-wrap_life_span_handler! {
-    struct PictureLifeSpan {
-        id: u32,
-    }
-
-    impl LifeSpanHandler {
-        fn on_after_created(&self, browser: Option<&mut Browser>) {
-            OPEN_BROWSERS.set(OPEN_BROWSERS.get() + 1);
-            PICTURES.with_borrow_mut(|pictures| {
-                if let Some(picture) = pictures.iter_mut().find(|p| p.id == self.id) {
-                    picture.browser = browser.map(|browser| browser.clone());
-                }
-            });
+pub(crate) fn picture_created(id: u32, browser: Option<Page>) {
+    OPEN_BROWSERS.set(OPEN_BROWSERS.get() + 1);
+    PICTURES.with_borrow_mut(|pictures| {
+        if let Some(picture) = pictures.iter_mut().find(|p| p.id == id) {
+            picture.browser = browser;
         }
+    });
+}
 
-        /// Its page closing, from its opener or the window's close button, closes its window,
-        /// which CEF would otherwise close on its own.
-        fn do_close(&self, _browser: Option<&mut Browser>) -> i32 {
-            post_task(ThreadId::UI, Some(&mut RemovePicture::new(self.id)));
-            1
-        }
-
-        fn on_before_close(&self, _browser: Option<&mut Browser>) {
-            browser_closed();
-        }
-    }
+/// A Picture in Picture window's page closing, from its opener or the window's close button,
+/// closes its window, which the engine would otherwise close on its own.
+#[cfg(target_os = "macos")]
+pub(crate) fn picture_closing(id: u32) {
+    engine::post(move || remove_picture(id));
 }
 
 #[cfg(target_os = "macos")]
-wrap_task! {
-    struct RemovePicture {
-        id: u32,
-    }
+pub(crate) fn picture_closed() {
+    browser_closed();
+}
 
-    impl Task {
-        fn execute(&self) {
-            PICTURES.with_borrow_mut(|pictures| pictures.retain(|p| p.id != self.id));
-            crate::native::picture_closed(self.id);
-        }
-    }
+#[cfg(target_os = "macos")]
+fn remove_picture(id: u32) {
+    PICTURES.with_borrow_mut(|pictures| pictures.retain(|p| p.id != id));
+    crate::native::picture_closed(id);
 }

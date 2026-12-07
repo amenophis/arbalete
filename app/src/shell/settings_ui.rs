@@ -100,7 +100,7 @@ pub(super) fn send_settings() {
         .map(|id| (id.clone(), settings::default_priority(id)))
         .collect();
     let detail = json!({ "settings": settings, "littleHotkeyTaken": taken, "shortcutDefaults": defaults, "shortcutPriorities": priorities, "engines": engines, "delays": delays, "profiles": profiles, "spaces": spaces, "urlRouting": routing });
-    SETTINGS_VIEW.with(|view| dispatch(view, "arbalete:settings", &detail.to_string()));
+    send_surface("settings", "arbalete:settings", &detail.to_string());
 }
 
 /// Gives the menu's shortcuts the keys the settings changed.

@@ -2,58 +2,24 @@
 
 use super::*;
 
-/// A request context for a profile's web data, sharing its storage with the profile's content
-/// view: contexts with the same cache path share it.
-pub(super) fn profile_context(profile: ProfileId) -> Option<RequestContext> {
-    let dir = profile_dir(profile);
-    let settings = RequestContextSettings {
-        cache_path: CefString::from(dir.to_str().expect("a UTF-8 path")),
-        persist_session_cookies: 1,
-        ..Default::default()
-    };
-    let context = request_context_create_context(Some(&settings), None)?;
-    set_download_preferences(&context, profile);
-    Some(context)
+/// A request context for a profile's web data, sharing its storage with the profile's pages.
+pub(super) fn profile_context(profile: ProfileId) -> Option<engine::Context> {
+    apply_download_folder(profile);
+    engine::new_context(profile, &profile_dir(profile))
 }
 
 /// Makes Save Link As… and Save Image As… ask where from the profile's downloads folder, like
 /// Arc's, rather than the home folder, in every view of the profile: they share its preferences.
 pub(super) fn apply_download_folder(profile: ProfileId) {
-    let context = CONTEXTS.with_borrow(|contexts| contexts.get(&profile).cloned().flatten());
-    if let Some(context) = context {
-        set_download_preferences(&context, profile);
-    }
-}
-
-fn set_download_preferences(context: &RequestContext, profile: ProfileId) {
     let (downloads, _) = download_folder(Some(profile));
     for name in ["savefile.default_directory", "download.default_directory"] {
-        set_string_preference(context, name, &downloads.to_string_lossy());
-    }
-}
-
-/// Sets a string preference of a profile's web data, telling when CEF turns it down.
-fn set_string_preference(context: &RequestContext, name: &str, text: &str) {
-    let Some(mut value) = value_create() else {
-        return;
-    };
-    value.set_string(Some(&CefString::from(text)));
-    // Not empty: cef passes an empty string as none, which CEF turns down.
-    let mut error = CefString::from(" ");
-    let set = context.set_preference(
-        Some(&CefString::from(name)),
-        Some(&mut value),
-        Some(&mut error),
-    ) == 1;
-    if !set {
-        eprintln!("cannot set {name}: {error}");
+        engine::set_preference(profile, name, &downloads.to_string_lossy());
     }
 }
 
 /// Gives a profile's web data the profile's name, which Chromium's pages show (chrome://settings),
 /// rather than the "Person 1" Chromium makes up for it.
 pub(super) fn name_web_data(profile: ProfileId) {
-    let context = CONTEXTS.with_borrow(|contexts| contexts.get(&profile).cloned().flatten());
     let name = STATE.with_borrow(|state| {
         let profiles = state.sidebar.profiles();
         profiles
@@ -61,8 +27,8 @@ pub(super) fn name_web_data(profile: ProfileId) {
             .find(|p| p.id == profile)
             .map(|p| p.name.clone())
     });
-    if let (Some(context), Some(name)) = (context, name) {
-        set_string_preference(&context, "profile.name", &name);
+    if let Some(name) = name.filter(|_| engine::profile_open(profile) == Some(true)) {
+        engine::set_preference(profile, "profile.name", &name);
     }
 }
 
@@ -88,7 +54,7 @@ pub(super) fn delete_profile(profile: ProfileId) {
     if update_sidebar(|sidebar| sidebar.delete_profile(profile)).is_err() {
         return;
     }
-    CONTEXTS.with_borrow_mut(|contexts| contexts.remove(&profile));
+    engine::close_profile(profile);
     HISTORIES.with_borrow_mut(|histories| histories.remove(&profile));
     NEW_TITLES.with_borrow_mut(|titles| titles.retain(|(of, _), _| *of != profile));
     let dir = profile_dir(profile);
@@ -259,7 +225,7 @@ pub(super) fn restore_space() -> bool {
 /// A profile's web data directory, once CEF has it open. None before, as for a profile just
 /// imported: it is opened then, and extensions::profile_ready tells once it is.
 pub fn opened_web_data(profile: ProfileId) -> Option<PathBuf> {
-    match CONTEXTS.with_borrow(|contexts| contexts.get(&profile).map(Option::is_some)) {
+    match engine::profile_open(profile) {
         Some(true) => Some(profile_dir(profile)),
         Some(false) => None,
         None => {
@@ -272,27 +238,15 @@ pub fn opened_web_data(profile: ProfileId) -> Option<PathBuf> {
 /// Opens a profile's web data in its own directory, `Profile <id>`: Chromium only accepts profile
 /// directories directly in the root cache path. An incognito window's stays in memory, made of
 /// the profile it was opened from, for its directory in that one's (open_incognito_window). CEF
-/// needs it initialized before a browser can use it (ProfileContextHandler).
+/// needs it open before a browser can use it (profile_opened).
 pub(super) fn create_profile_context(profile: ProfileId) {
     // An incognito window's profile is made of its profile's, which must be open first: its pages
-    // show once both are (on_request_context_initialized).
+    // show once both are (profile_opened).
     let of = extensions_profile(profile);
     if of != profile && opened_web_data(of).is_none() {
         return;
     }
-    CONTEXTS.with_borrow_mut(|contexts| contexts.insert(profile, None));
-    let dir = profile_dir(profile);
-    let settings = RequestContextSettings {
-        cache_path: CefString::from(dir.to_str().expect("a UTF-8 path")),
-        // The app restores its tabs at launch, so it keeps the cookies without an expiry date
-        // too, like Chrome when it continues where it left off: many sites keep a sign-in in one.
-        persist_session_cookies: 1,
-        ..Default::default()
-    };
-    request_context_create_context(
-        Some(&settings),
-        Some(&mut ProfileContextHandler::new(profile)),
-    );
+    engine::open_profile(profile, &profile_dir(profile));
 }
 
 pub(super) fn profile_dir(profile: ProfileId) -> PathBuf {
@@ -305,26 +259,16 @@ pub(super) fn profile_dir(profile: ProfileId) -> PathBuf {
     dir.join(format!("Profile {id}"))
 }
 
-wrap_request_context_handler! {
-    struct ProfileContextHandler {
-        profile: ProfileId,
+/// Keeps going once a profile's web data is open: names it, reads its extensions, and shows the
+/// selected tab if it waited for it.
+pub(crate) fn profile_opened(profile: ProfileId) {
+    // Like Arc's, an incognito window's pages show dark.
+    if INCOGNITO.with_borrow(|incognito| incognito.contains_key(&profile)) {
+        engine::set_dark(profile);
     }
-
-    impl RequestContextHandler {
-        /// Keeps the profile's web data for its pages, reads its extensions, and shows the
-        /// selected tab if it waited for them.
-        fn on_request_context_initialized(&self, context: Option<&mut RequestContext>) {
-            let Some(context) = context else { return };
-            // Like Arc's, an incognito window's pages show dark.
-            if INCOGNITO.with_borrow(|incognito| incognito.contains_key(&self.profile)) {
-                context.set_chrome_color_scheme(ColorVariant::DARK, 0);
-            }
-            CONTEXTS.with_borrow_mut(|contexts| contexts.insert(self.profile, Some(context.clone())));
-            name_web_data(self.profile);
-            apply_download_folder(self.profile);
-            extensions::profile_ready(self.profile, &profile_dir(self.profile));
-            refresh_github_folders();
-            in_each_window(show_selected);
-        }
-    }
+    name_web_data(profile);
+    apply_download_folder(profile);
+    extensions::profile_ready(profile, &profile_dir(profile));
+    refresh_github_folders();
+    in_each_window(show_selected);
 }

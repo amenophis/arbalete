@@ -56,8 +56,8 @@ pub(super) fn leave_page_full_screen() {
     if !page_full_screen() {
         return;
     }
-    if let Some(host) = content().and_then(|page| page.host()) {
-        host.exit_fullscreen(1);
+    if let Some(page) = content() {
+        page.exit_full_screen();
     }
     fill_with_page(false);
 }
@@ -232,7 +232,7 @@ pub(super) fn set_sidebar(mode: SidebarMode) {
     if docked != (before == SidebarMode::Shown) {
         let slide = duration > 0 && matches!(before, SidebarMode::Shown | SidebarMode::Hidden);
         let detail = json!({ "docked": docked, "slide": slide });
-        dispatch(&win().sidebar, "arbalete:docked", &detail.to_string());
+        send_surface("sidebar", "arbalete:docked", &detail.to_string());
     }
     let floating = |mode| matches!(mode, SidebarMode::Revealed | SidebarMode::Floating);
     if floating(mode) && !floating(before) {
@@ -320,17 +320,7 @@ fn step_slide() {
         #[cfg(target_os = "macos")]
         place_native_sidebar();
     }
-    post_delayed_task(ThreadId::UI, Some(&mut StepSlide::new()), FRAME_MS);
-}
-
-wrap_task! {
-    struct StepSlide {}
-
-    impl Task {
-        fn execute(&self) {
-            step_slide();
-        }
-    }
+    engine::post_delayed(FRAME_MS, step_slide);
 }
 
 /// `t` of the way from one rectangle to another.
@@ -348,9 +338,6 @@ fn lerp_rect(from: &Rect, to: &Rect, t: f64) -> Rect {
 fn settle_sidebar() {
     let mode = win().sidebar_mode.get();
     let docked = mode == SidebarMode::Shown;
-    if let Some(sidebar) = win().sidebar.with_borrow(Clone::clone) {
-        sidebar.set_visible((docked && !cfg!(target_os = "macos")).into());
-    }
     place_card();
     place_reveal();
     #[cfg(target_os = "macos")]
@@ -433,9 +420,6 @@ fn relayout_library_sliding(from: Option<Rect>) {
 
 /// Sizes the docked sidebar and places the card after the library's width changed.
 fn relayout_library() {
-    if let Some(sidebar) = win().sidebar.with_borrow(Clone::clone) {
-        sidebar.invalidate_layout();
-    }
     #[cfg(target_os = "macos")]
     place_native_sidebar();
     place_card();
@@ -613,8 +597,7 @@ pub(super) fn send_window_width() {
         return;
     };
     let width = size.width.to_string();
-    dispatch(&win().sidebar, "arbalete:window-width", &width);
-    dispatch(&win().reveal_view, "arbalete:window-width", &width);
+    send_surface("sidebar", "arbalete:window-width", &width);
 }
 
 /// Whether a point at `x` from the window's left edge is over the sidebar, shown or revealed,
@@ -641,10 +624,8 @@ pub fn scroll(scroll: crate::swipe::Scroll) {
     use crate::swipe::Swipe;
     match win().swipe.with_borrow_mut(|tracker| tracker.track(scroll)) {
         Some(Swipe::Gesture(gesture)) => {
-            let current = win();
-            let view = &current.sidebar;
             let detail = serde_json::to_string(&gesture).expect("a gesture");
-            dispatch(view, "arbalete:swipe", &detail.to_string());
+            send_surface("sidebar", "arbalete:swipe", &detail);
         }
         Some(Swipe::Step(next)) => show_found_space(|s| s.next_space(next)),
         None => {}

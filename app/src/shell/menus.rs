@@ -102,8 +102,7 @@ pub fn perform(action: Action) {
 pub(super) fn ask(event: &str, detail: &serde_json::Value) {
     focus_sidebar();
     let detail = detail.to_string();
-    dispatch(&win().sidebar, event, &detail);
-    dispatch(&win().reveal_view, event, &detail);
+    send_surface("sidebar", event, &detail);
 }
 
 /// The sidebar views a right-click may land on.
@@ -228,14 +227,9 @@ const HISTORY_MENU_PAGES: usize = 12;
 /// Shows the page's earlier pages, the last one first, or its later ones, the next one first,
 /// with their titles and icons, in a popover under the button right-clicked, like Arc's: picking
 /// one goes straight to it (Command::GoInHistory).
-pub(super) fn show_history_menu(browser: &Browser, forward: bool) {
-    let Some(host) = browser.host() else { return };
-    let pages = Rc::new(RefCell::new(Vec::new()));
-    // It visits every page in order, at once on the UI thread.
-    let mut visitor = HistoryVisitor::new(pages.clone());
-    host.navigation_entries(Some(&mut visitor), 0);
-    let pages = pages.take();
-    let Some(current) = pages.iter().position(|page: &HistoryPage| page.current) else {
+pub(super) fn show_history_menu(browser: Page, forward: bool) {
+    let pages = browser.history();
+    let Some(current) = pages.iter().position(|page| page.current) else {
         return;
     };
     // Like the Command Bar's pages, each shows the icon Chromium found for it or its site.
@@ -278,36 +272,8 @@ fn history_offsets(count: usize, current: usize, forward: bool) -> Vec<i32> {
 
 /// Goes `offset` pages back, if negative, or forward in the page's history, like the page's own
 /// `history.go`.
-pub(super) fn go_in_history(browser: &Browser, offset: i32) {
-    if let Some(frame) = browser.main_frame() {
-        let code = CefString::from(format!("history.go({offset})").as_str());
-        frame.execute_java_script(Some(&code), None, 0);
-    }
-}
-
-struct HistoryPage {
-    url: String,
-    title: String,
-    current: bool,
-}
-
-wrap_navigation_entry_visitor! {
-    struct HistoryVisitor {
-        pages: Rc<RefCell<Vec<HistoryPage>>>,
-    }
-
-    impl NavigationEntryVisitor {
-        fn visit(&self, entry: Option<&mut NavigationEntry>, current: i32, _index: i32, _total: i32) -> i32 {
-            if let Some(entry) = entry {
-                self.pages.borrow_mut().push(HistoryPage {
-                    url: CefString::from(&entry.url()).to_string(),
-                    title: CefString::from(&entry.title()).to_string(),
-                    current: current == 1,
-                });
-            }
-            1
-        }
-    }
+pub(super) fn go_in_history(browser: Page, offset: i32) {
+    browser.run_script(&format!("history.go({offset})"));
 }
 
 #[cfg(test)]

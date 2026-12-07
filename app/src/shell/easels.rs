@@ -9,7 +9,7 @@ thread_local! {
     static EASEL_VIEWS: RefCell<HashSet<NodeId>> = RefCell::default();
     /// The live captures' pages, by their Easel's number and their own, with where they were on
     /// their page.
-    static LIVE_CAPTURES: RefCell<HashMap<LiveCapture, (Browser, easel::PageView)>> = RefCell::default();
+    static LIVE_CAPTURES: RefCell<HashMap<LiveCapture, (Page, easel::PageView)>> = RefCell::default();
     /// The live captures' pages closing, whose views go once CEF asks.
     static LIVE_CLOSING: RefCell<HashSet<i32>> = RefCell::default();
     /// The Easel's tab Peek shows instead of a page, if any.
@@ -263,145 +263,107 @@ pub(super) fn show_live_capture(
             .unwrap_or(sidebar.displayed().profile)
     });
     #[cfg(target_os = "macos")]
-    let info = WindowInfo {
-        parent_view: match crate::native::live_capture_view(number as i64, id as i64) {
-            Some(view) => view,
-            None => return,
-        },
-        // Any size: the board gives the page the size it was captured at.
-        bounds: Rect {
-            x: 0,
-            y: 0,
-            width: 800,
-            height: 600,
-        },
-        runtime_style: RuntimeStyle::ALLOY,
-        ..Default::default()
+    let Some(view) = crate::native::live_capture_view(number as i64, id as i64) else {
+        return;
     };
+    #[cfg(not(target_os = "macos"))]
+    let view = std::ptr::null_mut();
     // Once the profile's web data is ready, like a tab's page.
-    let mut context = match CONTEXTS.with_borrow(|contexts| contexts.get(&profile).cloned()) {
-        Some(Some(context)) => context,
-        ready => {
-            if ready.is_none() {
+    let context = match engine::context(profile) {
+        Some(context) => context,
+        None => {
+            if engine::profile_open(profile).is_none() {
                 create_profile_context(profile);
             }
             let page = serde_json::to_string(&page).unwrap_or_default();
-            let mut retry = RetryLiveCapture::new(number, id, url.to_string(), page, scale);
-            post_delayed_task(ThreadId::UI, Some(&mut retry), 300);
+            let url = url.to_string();
+            engine::post_delayed(300, move || {
+                retry_live_capture(number, id, url, page, scale)
+            });
             return;
         }
     };
-    let Some(browser) = browser_host_create_browser_sync(
-        Some(&info),
-        Some(&mut ContentClient::new(profile, true, None)),
-        Some(&CefString::from(url)),
-        Some(&BrowserSettings::default()),
-        None,
-        Some(&mut context),
-    ) else {
+    // Any size: the board gives the page the size it was captured at.
+    let kind = engine::PageKind::Content {
+        profile,
+        little: true,
+        popup: None,
+    };
+    let Some(browser) = engine::open_page(view, url, kind, Some(&context)) else {
         return;
     };
-    if let Some(host) = browser.host() {
-        host.set_audio_muted(1);
-    }
-    emulate(&browser, &page, scale);
+    browser.set_muted(true);
+    emulate(browser, &page, scale);
     LIVE_CAPTURES.with_borrow_mut(|lives| lives.insert(capture, (browser, page)));
 }
 
 /// Lays a live capture's page out at the size of the page's view when captured, and draws it
 /// `scale` times its size, like the developer tools' device mode: for its page only, unlike a
 /// zoom, which the site's other pages would take.
-fn emulate(browser: &Browser, page: &easel::PageView, scale: f64) {
-    let Some(host) = browser.host() else { return };
+fn emulate(browser: Page, page: &easel::PageView, scale: f64) {
     let params = json!({
         "width": page.width.round(), "height": page.height.round(), "deviceScaleFactor": 0,
         "mobile": false, "scale": scale,
     });
     let message =
         json!({ "id": 1, "method": "Emulation.setDeviceMetricsOverride", "params": params });
-    host.send_dev_tools_message(Some(message.to_string().as_bytes()));
+    browser.send_devtools(&message.to_string());
 }
 
 pub(super) fn scale_live_capture(capture: LiveCapture, scale: f64) {
     let live = LIVE_CAPTURES.with_borrow(|lives| lives.get(&capture).cloned());
     if let Some((browser, page)) = live {
-        emulate(&browser, &page, scale);
+        emulate(browser, &page, scale);
     }
 }
 
 /// Whether `browser` is a live capture's page.
-pub(super) fn is_live_capture(browser: &Browser) -> bool {
-    LIVE_CAPTURES.with_borrow(|lives| {
-        lives
-            .values()
-            .any(|(live, _)| live.identifier() == browser.identifier())
-    })
+pub(super) fn is_live_capture(browser: Page) -> bool {
+    LIVE_CAPTURES.with_borrow(|lives| lives.values().any(|(live, _)| live.id() == browser.id()))
 }
 
 /// Scrolls a live capture's page, loaded, to where it was captured, and again a little later, as
 /// pages often grow while their pictures come.
-pub(super) fn live_capture_loaded(browser: &Browser) {
+pub(super) fn live_capture_loaded(browser: Page) {
     let scroll = LIVE_CAPTURES.with_borrow(|lives| {
         lives
             .values()
-            .find(|(live, _)| live.identifier() == browser.identifier())
+            .find(|(live, _)| live.id() == browser.id())
             .map(|(_, page)| (page.scroll_x, page.scroll_y))
     });
-    let (Some((x, y)), Some(frame)) = (scroll, browser.main_frame()) else {
+    let Some((x, y)) = scroll else {
         return;
     };
     let script = format!(
         "scrollTo({x}, {y}); for (const t of [500, 1500, 4000]) setTimeout(() => scrollTo({x}, {y}), t);"
     );
-    frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 0);
+    browser.run_script(&script);
 }
 
 pub(super) fn close_live_capture(capture: LiveCapture) {
     let Some((browser, _)) = LIVE_CAPTURES.with_borrow_mut(|lives| lives.remove(&capture)) else {
         return;
     };
-    LIVE_CLOSING.with_borrow_mut(|closing| closing.insert(browser.identifier()));
-    if let Some(host) = browser.host() {
-        host.close_browser(1);
-    }
+    LIVE_CLOSING.with_borrow_mut(|closing| closing.insert(browser.id()));
+    browser.close(true);
 }
 
 /// Whether CEF closes a live capture's page, whose view then goes (RemoveLiveCapture).
-pub(super) fn live_capture_closing(browser: &Browser) -> bool {
-    LIVE_CLOSING.with_borrow_mut(|closing| closing.remove(&browser.identifier()))
+pub(super) fn live_capture_closing(browser: Page) -> bool {
+    LIVE_CLOSING.with_borrow_mut(|closing| closing.remove(&browser.id()))
 }
 
-wrap_task! {
-    struct RetryLiveCapture {
-        number: u64,
-        id: u64,
-        url: String,
-        page: String,
-        scale: f64,
-    }
-
-    impl Task {
-        /// Shows a live capture once its profile's web data is ready, while its board holds a
-        /// view for it.
-        fn execute(&self) {
-            if let Ok(page) = serde_json::from_str(&self.page) {
-                show_live_capture((self.number, self.id), &self.url, page, self.scale);
-            }
-        }
+/// Shows a live capture once its profile's web data is ready, while its board holds a
+/// view for it.
+fn retry_live_capture(number: u64, id: u64, url: String, page: String, scale: f64) {
+    if let Ok(page) = serde_json::from_str(&page) {
+        show_live_capture((number, id), &url, page, scale);
     }
 }
 
-wrap_task! {
-    pub(super) struct RemoveLiveCapture {
-        view: usize,
-    }
-
-    impl Task {
-        /// Takes a closing live capture's page's view out of the board, which destroys its
-        /// browser.
-        fn execute(&self) {
-            #[cfg(target_os = "macos")]
-            crate::native::live_capture_closed(self.view as *mut std::ffi::c_void);
-        }
-    }
+/// Takes a closing live capture's page's view out of the board, which destroys its
+/// browser.
+pub(super) fn remove_live_capture(view: usize) {
+    #[cfg(target_os = "macos")]
+    crate::native::live_capture_closed(view as *mut std::ffi::c_void);
 }
