@@ -47,17 +47,19 @@ const WATCH_BACK: &str = r#"addEventListener("leavepictureinpicture", ({ target 
 /// Starts watching a page's main frame for its video coming back by the floating window's back
 /// to tab button, in its documents to come and its current one.
 fn watch_back(host: &BrowserHost) {
-    // New documents get the binding only while the Runtime domain is enabled.
-    let binding = json!({ "name": BACK_BINDING, "executionContextName": BACK_WORLD });
     let script = json!({ "source": WATCH_BACK, "worldName": BACK_WORLD, "runImmediately": true });
-    for (method, params) in [
-        ("Runtime.enable", json!({})),
-        ("Runtime.addBinding", binding),
-        ("Page.addScriptToEvaluateOnNewDocument", script),
-    ] {
-        let message = json!({ "id": unanswered_id(), "method": method, "params": params });
-        host.send_dev_tools_message(Some(message.to_string().as_bytes()));
-    }
+    let message = json!({ "id": unanswered_id(), "method": "Page.addScriptToEvaluateOnNewDocument", "params": script });
+    host.send_dev_tools_message(Some(message.to_string().as_bytes()));
+    bind_back(host);
+}
+
+/// Gives the watch's world in the page's current documents its binding, which a new document
+/// gets only so (picture_message), as the Runtime domain stays disabled (sound::bind).
+fn bind_back(host: &BrowserHost) {
+    let binding = json!({ "name": BACK_BINDING, "executionContextName": BACK_WORLD });
+    let message =
+        json!({ "id": unanswered_id(), "method": "Runtime.addBinding", "params": binding });
+    host.send_dev_tools_message(Some(message.to_string().as_bytes()));
 }
 
 /// Learns from a message of a page's DevTools session that its video came back by the floating
@@ -81,6 +83,12 @@ pub fn picture_message(browser: &Browser, message: &serde_json::Value) {
             None => eprintln!("picture: {url}: {message}"),
         }
         return;
+    }
+    if message["method"] == "Page.frameNavigated"
+        && message["sessionId"].is_null()
+        && let Some(host) = browser.host()
+    {
+        bind_back(&host);
     }
     if message["method"] != "Runtime.bindingCalled"
         || message["params"]["name"] != BACK_BINDING
