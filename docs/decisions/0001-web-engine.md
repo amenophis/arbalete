@@ -191,6 +191,9 @@ To answer before the compatibility layer is built, in this order:
 
 ## Since the decision
 
+- **Moving to Chromium itself (2026-12-07).** [0020](0020-chromium-fork-study.md) replaces CEF with Chromium's
+  own browser layer, for real Chrome extensions and every Chrome milestone. This decision holds until that
+  release ships.
 - **The interface went native on macOS** ([0003](0003-rust-logic-native-interface.md)), and the pages moved
   from CEF views into native containers ([0002](0002-native-page-containers.md)). Alloy style and the
   extension compatibility layer stay.
