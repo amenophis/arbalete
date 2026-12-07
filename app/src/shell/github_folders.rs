@@ -100,22 +100,12 @@ pub(super) fn refresh_github_folders_soon(which: impl Fn(&Sidebar, NodeId) -> bo
 
 /// Refreshes the GitHub folders every five minutes.
 pub(super) fn schedule_github_folders() {
-    post_delayed_task(
-        ThreadId::UI,
-        Some(&mut RefreshGitHubFolders::new()),
-        REFRESH_MS,
-    );
+    engine::post_delayed(REFRESH_MS, refresh_and_schedule_github_folders);
 }
 
-wrap_task! {
-    struct RefreshGitHubFolders {}
-
-    impl Task {
-        fn execute(&self) {
-            refresh_github_folders();
-            schedule_github_folders();
-        }
-    }
+fn refresh_and_schedule_github_folders() {
+    refresh_github_folders();
+    schedule_github_folders();
 }
 
 /// Asks github.com for a GitHub folder's searches with its profile's cookies, as its own page
@@ -134,9 +124,9 @@ pub(super) fn refresh_github_folder(folder: NodeId) {
     };
     // They tell the reviews of the pull requests it shows.
     lists.extend(github::REVIEWS.iter());
-    let context = match CONTEXTS.with_borrow(|contexts| contexts.get(&profile).cloned()) {
-        Some(Some(context)) => context,
-        Some(None) => return,
+    let context = match engine::profile_open(profile) {
+        Some(true) => engine::context(profile).expect("an open profile"),
+        Some(false) => return,
         None => return create_profile_context(profile),
     };
     if !SEARCHING.with_borrow_mut(|searching| searching.insert(folder)) {
@@ -150,35 +140,23 @@ pub(super) fn refresh_github_folder(folder: NodeId) {
         failed: false,
     }));
     for (index, list) in lists.iter().enumerate() {
-        let mut client = GitHubSearch::new(folder, index, Rc::default(), answers.clone());
-        if !search(
-            &github::search_url(list.query, now() as u64),
-            &mut client,
-            context.clone(),
-        ) {
+        let url = github::search_url(list.query, now() as u64);
+        let fetch = engine::Fetch {
+            url: &url,
+            accept: Some("application/json"),
+            with_cookies: Some((&context, "https://github.com/")),
+            limit: SEARCH_SIZE,
+        };
+        let waiting = answers.clone();
+        // A failed search or an answer that cannot be read leaves the folder as it was.
+        let started = engine::fetch(fetch, move |fetched| {
+            let answer = fetched.ok.then(|| github::answer(&fetched.body)).flatten();
+            answered(folder, &waiting, index, answer);
+        });
+        if !started {
             answered(folder, &answers, index, None);
         }
     }
-}
-
-/// Starts a search's request, with the profile's cookies; false if it could not start.
-fn search(url: &str, client: &mut UrlrequestClient, mut context: RequestContext) -> bool {
-    let Some(mut request) = request_create() else {
-        return false;
-    };
-    request.set_url(Some(&CefString::from(url)));
-    request.set_method(Some(&CefString::from("GET")));
-    request.set_header_by_name(
-        Some(&CefString::from("Accept")),
-        Some(&CefString::from("application/json")),
-        1,
-    );
-    // So that the session's SameSite cookies go with it, as with a page of github.com.
-    request.set_first_party_for_cookies(Some(&CefString::from("https://github.com/")));
-    let flags = sys::cef_urlrequest_flags_t::UR_FLAG_ALLOW_STORED_CREDENTIALS.0
-        | sys::cef_urlrequest_flags_t::UR_FLAG_SKIP_CACHE.0;
-    request.set_flags(flags as i32);
-    urlrequest_create(Some(&mut request), Some(client), Some(&mut context)).is_some()
 }
 
 /// A folder's searches under way, and what they answered.
@@ -243,36 +221,5 @@ fn answered(
     });
     if changed == Ok(true) {
         update_sidebar(|_| ());
-    }
-}
-
-wrap_urlrequest_client! {
-    struct GitHubSearch {
-        folder: NodeId,
-        index: usize,
-        body: Rc<RefCell<Vec<u8>>>,
-        answers: Rc<RefCell<Answers>>,
-    }
-
-    impl UrlrequestClient {
-        fn on_download_data(&self, _request: Option<&mut Urlrequest>, data: *const u8, data_length: usize) {
-            if !data.is_null() {
-                // SAFETY: CEF hands the chunk received, `data_length` bytes long.
-                let chunk = unsafe { std::slice::from_raw_parts(data, data_length) };
-                let mut body = self.body.borrow_mut();
-                let room = SEARCH_SIZE.saturating_sub(body.len());
-                body.extend_from_slice(&chunk[..chunk.len().min(room)]);
-            }
-        }
-
-        /// A failed search or an answer that cannot be read leaves the folder as it was.
-        fn on_request_complete(&self, request: Option<&mut Urlrequest>) {
-            let ok = request.is_some_and(|request| {
-                request.request_status() == UrlrequestStatus::SUCCESS
-                    && request.response().is_some_and(|response| response.status() == 200)
-            });
-            let answer = ok.then(|| github::answer(&self.body.borrow())).flatten();
-            answered(self.folder, &self.answers, self.index, answer);
-        }
     }
 }

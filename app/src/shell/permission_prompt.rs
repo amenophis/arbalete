@@ -7,25 +7,25 @@ use super::*;
 pub(super) struct PermissionRequest {
     /// What the prompt's answer names it by.
     id: u64,
-    browser: Browser,
+    browser: Page,
     /// The window in front as it came, which shows its prompt unless the page is a tab's.
     window: u32,
     /// The origin asking, like `https://meet.google.com/`, and its site, `meet.google.com`.
     origin: String,
     site: String,
-    asks: Vec<&'static permissions::Capability>,
+    asks: Vec<Permission>,
     callback: PermissionCallback,
 }
 
 /// What learns the user's answer to a permission request.
 enum PermissionCallback {
-    /// For the camera or the microphone: the media types asked for.
-    Media(MediaAccessCallback, u32),
-    /// For sharing the screen, a window or a tab, which the picker asks (screen_share): the media
-    /// types asked for, the screen's sound among them.
-    Screen(MediaAccessCallback, u32),
-    /// For anything else, Chromium's prompt by its id, and the permissions it asks for.
-    Prompt(u64, u32, PermissionPromptCallback),
+    /// For the camera or the microphone.
+    Media(MediaRequest),
+    /// For sharing the screen, a window or a tab, which the picker asks (screen_share), its sound
+    /// maybe.
+    Screen(MediaRequest),
+    /// For anything else, Chromium's prompt.
+    Prompt(PromptRequest),
     /// For another app's link: the link, the app's name, and whether its page opened only for it.
     AppLink {
         url: String,
@@ -35,109 +35,82 @@ enum PermissionCallback {
 }
 
 thread_local! {
-    /// The origin and the permissions of the prompt being answered, while Chromium learns the
-    /// answer.
-    static ANSWERING: RefCell<Option<(String, u32)>> = const { RefCell::new(None) };
+    /// The origin and the prompt being answered, while Chromium learns the answer.
+    static ANSWERING: RefCell<Option<(String, PromptRequest)>> = const { RefCell::new(None) };
 }
 
-// Asks the user before a site uses the camera, the microphone, the screen or anything else
-// Chromium guards, like Arc: CEF denies them all otherwise.
-wrap_permission_handler! {
-    pub(super) struct ContentPermissions {}
-
-    impl PermissionHandler {
-        fn on_request_media_access_permission(
-            &self,
-            browser: Option<&mut Browser>,
-            _frame: Option<&mut Frame>,
-            requesting_origin: Option<&CefString>,
-            requested_permissions: u32,
-            callback: Option<&mut MediaAccessCallback>,
-        ) -> i32 {
-            let (Some(browser), Some(callback)) = (browser, callback) else { return 0 };
-            let origin = requesting_origin.map(CefString::to_string).unwrap_or_default();
-            let asks = permissions::media(requested_permissions);
-            if asks.is_empty() {
-                return 0;
-            }
-            // Sharing the screen asks what to share, each time, over the asking tab, in front: from
-            // a Picture in Picture window, like Google Meet's button, the user is back on the call.
-            if requested_permissions & MediaAccessPermissionTypes::DESKTOP_VIDEO_CAPTURE.get_raw() != 0 {
-                #[cfg(target_os = "macos")]
-                if let Some(tab) = owning_tab(browser) {
-                    back_to_tab(tab, browser);
-                }
-                let callback = PermissionCallback::Screen(callback.clone(), requested_permissions);
-                send_share_snapshots(browser);
-                ask_permission(browser, &origin, asks, callback);
-                return 1;
-            }
-            // Chromium keeps no decision for media requests: the profile's content settings do,
-            // where the page's permission queries read it too.
-            if let Some(allow) = kept_decision(browser, &origin, &asks) {
-                callback.cont(if allow { requested_permissions } else { 0 });
-                return 1;
-            }
-            let callback = PermissionCallback::Media(callback.clone(), requested_permissions);
-            ask_permission(browser, &origin, asks, callback);
-            1
-        }
-
-        fn on_show_permission_prompt(
-            &self,
-            browser: Option<&mut Browser>,
-            prompt_id: u64,
-            requesting_origin: Option<&CefString>,
-            requested_permissions: u32,
-            callback: Option<&mut PermissionPromptCallback>,
-        ) -> i32 {
-            let (Some(browser), Some(callback)) = (browser, callback) else { return 0 };
-            let origin = requesting_origin.map(CefString::to_string).unwrap_or_default();
-            let asks = permissions::prompted(requested_permissions);
-            if asks.is_empty() {
-                return 0;
-            }
-            // Once allowed, a page's permission button, like Meet's for the camera and the
-            // microphone, shows Chromium's next screen for the same request, like the one waiting
-            // for macOS's own prompt: the request is decided, and accepting it again would crash.
-            let follows = ANSWERING.with_borrow(|answering| {
-                answering.as_ref().is_some_and(|(answered, permissions)| {
-                    *answered == origin && requested_permissions & !permissions == 0
-                })
-            });
-            if follows {
-                callback.cont(PermissionRequestResult::IGNORE);
-                return 1;
-            }
-            let callback = PermissionCallback::Prompt(prompt_id, requested_permissions, callback.clone());
-            ask_permission(browser, &origin, asks, callback);
-            1
-        }
-
-        /// Chromium took the prompt back, as its page navigated or closed.
-        fn on_dismiss_permission_prompt(&self, _browser: Option<&mut Browser>, prompt_id: u64, _result: PermissionRequestResult) {
-            PERMISSION_REQUESTS.with_borrow_mut(|requests| {
-                requests.retain(|request| {
-                    !matches!(request.callback, PermissionCallback::Prompt(id, ..) if id == prompt_id)
-                });
-            });
-            surfaces_changed();
-        }
+/// A page asks for media: whether the app answers. Sharing the screen asks what to share, each
+/// time, over the asking tab, in front: from a Picture in Picture window, like Google Meet's
+/// button, the user is back on the call. The camera and the microphone ask the user, like Arc,
+/// unless the profile keeps a decision.
+pub(crate) fn media_requested(browser: Page, origin: String, request: MediaRequest) -> bool {
+    let asks = request.asks();
+    if asks.is_empty() {
+        return false;
     }
+    if request.screen() {
+        #[cfg(target_os = "macos")]
+        if let Some(tab) = owning_tab(browser) {
+            back_to_tab(tab, browser);
+        }
+        send_share_snapshots(browser);
+        ask_permission(browser, &origin, asks, PermissionCallback::Screen(request));
+        return true;
+    }
+    // Chromium keeps no decision for media requests: the profile's content settings do, where
+    // the page's permission queries read it too.
+    if let Some(allow) = kept_decision(browser, &origin, &asks) {
+        request.allow(allow);
+        return true;
+    }
+    ask_permission(browser, &origin, asks, PermissionCallback::Media(request));
+    true
+}
+
+/// Chromium asks for other permissions: whether the app answers.
+pub(crate) fn permission_prompt(browser: Page, origin: String, request: PromptRequest) -> bool {
+    let asks = request.asks();
+    if asks.is_empty() {
+        return false;
+    }
+    // Once allowed, a page's permission button, like Meet's for the camera and the microphone,
+    // shows Chromium's next screen for the same request, like the one waiting for macOS's own
+    // prompt: the request is decided, and accepting it again would crash.
+    let follows = ANSWERING.with_borrow(|answering| {
+        answering
+            .as_ref()
+            .is_some_and(|(answered, prompt)| *answered == origin && request.within(prompt))
+    });
+    if follows {
+        request.answer(None);
+        return true;
+    }
+    ask_permission(browser, &origin, asks, PermissionCallback::Prompt(request));
+    true
+}
+
+/// Chromium took the prompt back, as its page navigated or closed.
+pub(crate) fn permission_prompt_dismissed(prompt_id: u64) {
+    PERMISSION_REQUESTS.with_borrow_mut(|requests| {
+        requests.retain(|request| {
+            !matches!(&request.callback, PermissionCallback::Prompt(prompt) if prompt.id() == prompt_id)
+        });
+    });
+    surfaces_changed();
 }
 
 /// Keeps a site's request until the user answers it in the permission prompt.
 fn ask_permission(
-    browser: &Browser,
+    browser: Page,
     origin: &str,
-    asks: Vec<&'static permissions::Capability>,
+    asks: Vec<Permission>,
     callback: PermissionCallback,
 ) {
     let id = NEXT_PERMISSION_REQUEST.get();
     NEXT_PERMISSION_REQUEST.set(id + 1);
     let request = PermissionRequest {
         id,
-        browser: browser.clone(),
+        browser,
         window: FOCUSED.get(),
         origin: origin.to_string(),
         site: site(origin).to_string(),
@@ -150,11 +123,11 @@ fn ask_permission(
 
 /// Asks the user before `browser`'s page, from `origin`, opens `url` in `app`: once at a time per
 /// page, which a page asking again and again cannot pile up.
-pub(super) fn ask_app_link(browser: &Browser, origin: &str, url: String, app: String, blank: bool) {
+pub(super) fn ask_app_link(browser: Page, origin: &str, url: String, app: String, blank: bool) {
     let asking = PERMISSION_REQUESTS.with_borrow(|requests| {
         requests
             .iter()
-            .any(|request| request.browser.identifier() == browser.identifier())
+            .any(|request| request.browser.id() == browser.id())
     });
     if asking {
         return;
@@ -171,19 +144,15 @@ pub(super) fn answer_permission(id: u64, allow: bool) {
     });
     let Some(request) = request else { return };
     match request.callback {
-        PermissionCallback::Media(callback, requested) => {
-            keep_decision(&request.browser, &request.origin, &request.asks, allow);
-            callback.cont(if allow { requested } else { 0 });
+        PermissionCallback::Media(media) => {
+            keep_decision(request.browser, &request.origin, &request.asks, allow);
+            media.allow(allow);
         }
         // Shared only once picked (share_screen).
-        PermissionCallback::Screen(callback, _) => callback.cont(0),
-        PermissionCallback::Prompt(_, requested, callback) => {
-            ANSWERING.set(Some((request.origin, requested)));
-            callback.cont(if allow {
-                PermissionRequestResult::ACCEPT
-            } else {
-                PermissionRequestResult::DENY
-            });
+        PermissionCallback::Screen(media) => media.allow(false),
+        PermissionCallback::Prompt(prompt) => {
+            ANSWERING.set(Some((request.origin, prompt.clone())));
+            prompt.answer(Some(allow));
             ANSWERING.set(None);
         }
         PermissionCallback::AppLink { url, blank, .. } => {
@@ -192,7 +161,7 @@ pub(super) fn answer_permission(id: u64, allow: bool) {
                 crate::mac::open_in_app(&url);
             }
             if blank {
-                close_blank_page(&request.browser);
+                close_blank_page(request.browser);
             }
         }
     }
@@ -201,7 +170,7 @@ pub(super) fn answer_permission(id: u64, allow: bool) {
 
 /// Gives each window's picker the pictures of the tabs it offers to share, once as it opens: the
 /// prompt's state, sent again and again, leaves them out.
-fn send_share_snapshots(asking: &Browser) {
+fn send_share_snapshots(asking: Page) {
     let ids: Vec<NodeId> = screen_share::shareable_tabs(asking)
         .iter()
         .filter_map(|tab| serde_json::from_value(tab["id"].clone()).ok())
@@ -230,55 +199,44 @@ pub(super) fn share_screen(id: u64, source: Option<String>, sound: bool) {
     let Some(PermissionRequest {
         browser,
         site,
-        callback: PermissionCallback::Screen(callback, requested),
+        callback: PermissionCallback::Screen(media),
         ..
     }) = request
     else {
         return;
     };
-    let chosen = source.is_some_and(|source| screen_share::choose(&browser, &site, &source));
-    let sound_off = if sound {
-        0
+    let chosen = source.is_some_and(|source| screen_share::choose(browser, &site, &source));
+    if chosen {
+        media.share(sound);
     } else {
-        MediaAccessPermissionTypes::DESKTOP_AUDIO_CAPTURE.get_raw()
-    };
-    callback.cont(if chosen { requested & !sound_off } else { 0 });
+        media.allow(false);
+    }
     surfaces_changed();
 }
 
 /// The decision the profile keeps on `origin` using all of `asks`: allowed once each is, blocked
 /// once any is; none while one is undecided, or asked each time, like sharing the screen.
-fn kept_decision(
-    browser: &Browser,
-    origin: &str,
-    asks: &[&permissions::Capability],
-) -> Option<bool> {
-    let context = browser.host()?.request_context()?;
-    let origin = CefString::from(origin);
+fn kept_decision(browser: Page, origin: &str, asks: &[Permission]) -> Option<bool> {
     let mut allowed = true;
     for ask in asks {
-        let value = context.content_setting(Some(&origin), Some(&origin), ask.setting?);
-        if value == ContentSettingValues::BLOCK {
+        let decision = browser.decision(Some(origin), *ask)?;
+        if decision == Decision::Block {
             return Some(false);
         }
-        allowed &= value == ContentSettingValues::ALLOW;
+        allowed &= decision == Decision::Allow;
     }
     allowed.then_some(true)
 }
 
 /// Keeps the user's decision on `origin` using `asks`, where the profile keeps one.
-fn keep_decision(browser: &Browser, origin: &str, asks: &[&permissions::Capability], allow: bool) {
-    let Some(context) = browser.host().and_then(|host| host.request_context()) else {
-        return;
-    };
-    let origin = CefString::from(origin);
-    let value = if allow {
-        ContentSettingValues::ALLOW
+fn keep_decision(browser: Page, origin: &str, asks: &[Permission], allow: bool) {
+    let decision = if allow {
+        Decision::Allow
     } else {
-        ContentSettingValues::BLOCK
+        Decision::Block
     };
-    for setting in asks.iter().filter_map(|ask| ask.setting) {
-        context.set_content_setting(Some(&origin), Some(&origin), setting, value);
+    for ask in asks {
+        browser.decide(origin, *ask, decision);
     }
 }
 
@@ -294,12 +252,12 @@ pub(super) fn picker_shown() -> bool {
 /// Whether the window shows a request's page: its tab's, shown alone or in a split; else, a page
 /// that is no tab's, like Peek's, in the window in front as the request came.
 fn shows_request(request: &PermissionRequest) -> bool {
-    shows_page(&request.browser, request.window)
+    shows_page(request.browser, request.window)
 }
 
 /// Whether the window shows `browser`'s page: its tab's, shown alone or in a split; else, a page
 /// that is no tab's, like Peek's, in the window `window`.
-pub(super) fn shows_page(browser: &Browser, window: u32) -> bool {
+pub(super) fn shows_page(browser: Page, window: u32) -> bool {
     match owning_tab(browser) {
         Some(tab) => win().shown.get() == Some(tab) || win().split.borrow().0.contains(&tab),
         None => win().id == window,
@@ -311,7 +269,7 @@ pub(super) fn shows_page(browser: &Browser, window: u32) -> bool {
 #[cfg(target_os = "macos")]
 pub(super) fn sync_permission_prompt() {
     PERMISSION_REQUESTS.with_borrow_mut(|requests| {
-        requests.retain(|request| request.browser.is_valid() == 1);
+        requests.retain(|request| request.browser.is_open());
     });
     let shown = PERMISSION_REQUESTS.with_borrow(|requests| {
         let request = requests.iter().find(|request| shows_request(request))?;
@@ -321,10 +279,9 @@ pub(super) fn sync_permission_prompt() {
             let site = site.unwrap_or("A page");
             return Some(json!({ "id": request.id, "site": site, "asks": asks, "app": true }));
         }
-        if let PermissionCallback::Screen(_, requested) = &request.callback {
-            let sound =
-                requested & MediaAccessPermissionTypes::DESKTOP_AUDIO_CAPTURE.get_raw() != 0;
-            let tabs = screen_share::shareable_tabs(&request.browser);
+        if let PermissionCallback::Screen(media) = &request.callback {
+            let sound = media.screen_sound();
+            let tabs = screen_share::shareable_tabs(request.browser);
             let screen = json!({ "tabs": tabs, "sound": sound });
             return Some(
                 json!({ "id": request.id, "site": request.site, "asks": [], "screen": screen }),
@@ -333,6 +290,7 @@ pub(super) fn sync_permission_prompt() {
         let asks: Vec<_> = request
             .asks
             .iter()
+            .map(|ask| permissions::capability(*ask))
             .map(|ask| json!({ "text": ask.asks, "symbol": ask.symbol }))
             .collect();
         Some(json!({ "id": request.id, "site": request.site, "asks": asks }))

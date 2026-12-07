@@ -10,20 +10,20 @@ use arbalete_core::boosts::{self, Boost, BoostId, Boosts, Editing};
 const FIRST_MESSAGE: i32 = 27_000_000;
 
 /// A page that gets Boosts, with the scripts its session runs in its new documents.
-struct Page {
+struct BoostPage {
     profile: ProfileId,
-    browser: Browser,
+    browser: Page,
     scripts: Vec<String>,
     /// The messages adding scripts not answered yet, whose answers name them.
     adding: Vec<i32>,
-    _registration: Option<Registration>,
+    _registration: Option<engine::DevToolsObserver>,
 }
 
 thread_local! {
     /// Each profile's Boosts, read from its directory the first time they are needed.
     static BOOSTS: RefCell<HashMap<ProfileId, Boosts>> = RefCell::default();
     /// The pages, by browser id.
-    static BOOST_PAGES: RefCell<HashMap<i32, Page>> = RefCell::default();
+    static BOOST_PAGES: RefCell<HashMap<i32, BoostPage>> = RefCell::default();
     static NEXT_MESSAGE: Cell<i32> = const { Cell::new(FIRST_MESSAGE) };
 }
 
@@ -70,18 +70,17 @@ fn apply_boosts(profile: ProfileId, site: &str, reload: bool, change: impl FnOnc
         eprintln!("cannot save the Boosts: {error}");
     }
     let reload = reload && boosts.scripts() != scripts_before;
-    let pages: Vec<Browser> = BOOST_PAGES.with_borrow(|pages| {
+    let pages: Vec<Page> = BOOST_PAGES.with_borrow(|pages| {
         pages
             .values()
             .filter(|page| page.profile == profile)
-            .map(|page| page.browser.clone())
+            .map(|page| page.browser)
             .collect()
     });
     for browser in pages {
-        add_scripts(&browser, &boosts, false);
+        add_scripts(browser, &boosts, false);
         let on_site = browser
-            .main_frame()
-            .map(|frame| CefString::from(&frame.url()).to_string())
+            .url()
             .and_then(|url| boosts::site(&url))
             .is_some_and(|shown| shown == site);
         if !on_site {
@@ -90,22 +89,21 @@ fn apply_boosts(profile: ProfileId, site: &str, reload: bool, change: impl FnOnc
         if reload {
             browser.reload();
         } else {
-            evaluate(&browser, &boosts.restyle(site));
+            evaluate(browser, &boosts.restyle(site));
         }
     }
 }
 
 /// Starts giving a page its profile's Boosts.
-pub fn page_created(profile: ProfileId, browser: &Browser) {
-    let Some(host) = browser.host() else { return };
-    let page = browser.identifier();
-    let registration = host.add_dev_tools_message_observer(Some(&mut BoostObserver::new(page)));
+pub fn page_created(profile: ProfileId, browser: Page) {
+    let page = browser.id();
+    let registration = browser.observe_devtools(move |message| boost_message(page, message));
     BOOST_PAGES.with_borrow_mut(|pages| {
         pages.insert(
             page,
-            Page {
+            BoostPage {
                 profile,
-                browser: browser.clone(),
+                browser,
                 scripts: Vec::new(),
                 adding: Vec::new(),
                 _registration: registration,
@@ -125,10 +123,10 @@ pub fn page_closed(page: i32) {
 
 /// Replaces the scripts a page's new documents run with those of `boosts`, and runs them in its
 /// current one `immediately`.
-fn add_scripts(browser: &Browser, boosts: &Boosts, immediately: bool) {
+fn add_scripts(browser: Page, boosts: &Boosts, immediately: bool) {
     let old = BOOST_PAGES.with_borrow_mut(|pages| {
         pages
-            .get_mut(&browser.identifier())
+            .get_mut(&browser.id())
             .map(|page| std::mem::take(&mut page.scripts))
     });
     for identifier in old.unwrap_or_default() {
@@ -145,7 +143,7 @@ fn add_scripts(browser: &Browser, boosts: &Boosts, immediately: bool) {
             json!({ "source": source, "runImmediately": immediately }),
         );
         BOOST_PAGES.with_borrow_mut(|pages| {
-            if let Some(page) = pages.get_mut(&browser.identifier()) {
+            if let Some(page) = pages.get_mut(&browser.id()) {
                 page.adding.push(id);
             }
         });
@@ -153,7 +151,7 @@ fn add_scripts(browser: &Browser, boosts: &Boosts, immediately: bool) {
 }
 
 /// Runs a script in a page's main frame, in the page's world.
-fn evaluate(browser: &Browser, expression: &str) {
+fn evaluate(browser: Page, expression: &str) {
     send(
         browser,
         "Runtime.evaluate",
@@ -162,46 +160,53 @@ fn evaluate(browser: &Browser, expression: &str) {
 }
 
 /// Sends a page's DevTools session a message, and gives its id, which its answer has.
-fn send(browser: &Browser, method: &str, params: serde_json::Value) -> i32 {
+fn send(browser: Page, method: &str, params: serde_json::Value) -> i32 {
     let id = NEXT_MESSAGE.get();
     NEXT_MESSAGE.set(id.checked_add(1).unwrap_or(FIRST_MESSAGE));
-    if let Some(host) = browser.host() {
-        let message = json!({ "id": id, "method": method, "params": params });
-        host.send_dev_tools_message(Some(message.to_string().as_bytes()));
-    }
+    let message = json!({ "id": id, "method": method, "params": params });
+    browser.send_devtools(&message.to_string());
     id
 }
 
-wrap_dev_tools_message_observer! {
-    struct BoostObserver {
-        page: i32,
+/// Keeps the names of the scripts added to the page `observed`, to take them back.
+fn boost_message(observed: i32, message: &[u8]) -> bool {
+    let Ok(message) = serde_json::from_slice::<serde_json::Value>(message) else {
+        return false;
+    };
+    let zapped = EDITOR.with_borrow(|editor| {
+        editor
+            .as_ref()
+            .and_then(|editor| editor.zapping)
+            .filter(|page| page.id() == observed)
+    });
+    if let Some(page) = zapped {
+        zap_message(page, &message);
     }
-
-    impl DevToolsMessageObserver {
-        /// Keeps the names of the scripts added, to take them back.
-        fn on_dev_tools_message(&self, _browser: Option<&mut Browser>, message: Option<&[u8]>) -> i32 {
-            let Some(message) = message.and_then(|m| serde_json::from_slice::<serde_json::Value>(m).ok()) else { return 0 };
-            let zapped = EDITOR.with_borrow(|editor| {
-                editor.as_ref().and_then(|editor| editor.zapping.clone()).filter(|page| page.identifier() == self.page)
-            });
-            if let Some(page) = zapped {
-                zap_message(&page, &message);
-            }
-            if message["id"] == GLOBALS.get() && let Some(names) = message["result"]["result"]["value"].as_array() {
-                send_editor_event(editor_window(), "arbalete:boost-globals", &json!(names).to_string());
-            }
-            let Some(id) = message["id"].as_i64().and_then(|id| i32::try_from(id).ok()) else { return 0 };
-            BOOST_PAGES.with_borrow_mut(|pages| {
-                let Some(page) = pages.get_mut(&self.page) else { return };
-                let Some(index) = page.adding.iter().position(|adding| *adding == id) else { return };
-                page.adding.remove(index);
-                if let Some(identifier) = message["result"]["identifier"].as_str() {
-                    page.scripts.push(identifier.to_string());
-                }
-            });
-            0
+    if message["id"] == GLOBALS.get()
+        && let Some(names) = message["result"]["result"]["value"].as_array()
+    {
+        send_editor_event(
+            editor_window(),
+            "arbalete:boost-globals",
+            &json!(names).to_string(),
+        );
+    }
+    let Some(id) = message["id"].as_i64().and_then(|id| i32::try_from(id).ok()) else {
+        return false;
+    };
+    BOOST_PAGES.with_borrow_mut(|pages| {
+        let Some(page) = pages.get_mut(&observed) else {
+            return;
+        };
+        let Some(index) = page.adding.iter().position(|adding| *adding == id) else {
+            return;
+        };
+        page.adding.remove(index);
+        if let Some(identifier) = message["result"]["identifier"].as_str() {
+            page.scripts.push(identifier.to_string());
         }
-    }
+    });
+    false
 }
 
 /// The Boost the editor shows, in its profile, and the window it shows in.
@@ -210,7 +215,7 @@ struct Editor {
     window: u32,
     editing: Editing,
     /// The page the zap picker runs in.
-    zapping: Option<Browser>,
+    zapping: Option<Page>,
     /// The picker gives a selector to the code instead of zapping.
     picking: bool,
 }
@@ -281,16 +286,15 @@ fn open_boost(id: BoostId, in_peek: bool) {
 
 /// The page the editor works on: Peek's while it shows, like Arc's from its library, otherwise
 /// the shown one.
-fn edited_page() -> Option<Browser> {
-    PEEK.with_borrow(|peek| peek.as_ref().map(|peek| peek.browser.clone()))
+fn edited_page() -> Option<Page> {
+    PEEK.with_borrow(|peek| peek.as_ref().map(|peek| peek.browser))
         .or_else(content)
 }
 
 /// The site of the page the editor works on.
 fn edited_site() -> Option<String> {
     let page = edited_page()?;
-    let url = CefString::from(&page.main_frame()?.url()).to_string();
-    boosts::site(&url)
+    boosts::site(&page.url()?)
 }
 
 /// Takes the editor's change to its Boost; a gesture's changes undo as one.
@@ -365,7 +369,7 @@ pub(super) fn boost_editor_action(action: BoostEditorAction) {
 /// Closes the editor; a Boost that changes nothing goes with it.
 pub(super) fn close_editor() {
     let Some(editor) = EDITOR.take() else { return };
-    if let Some(page) = &editor.zapping {
+    if let Some(page) = editor.zapping {
         stop_zap(page);
     }
     let boost = editor.editing.boost;
@@ -493,7 +497,7 @@ pub(super) fn send_boosts() {
             .map(|b| json!({ "id": b.id, "site": b.site, "title": b.title, "active": b.active }))
             .collect()
     });
-    dispatch(&win().sidebar, "arbalete:boosts", &json!(list).to_string());
+    send_surface("sidebar", "arbalete:boosts", &json!(list).to_string());
 }
 
 /// Sends the editor its Boost and where the page is, or closes it once the shown page is of
@@ -556,14 +560,14 @@ fn send_editor() {
 fn send_zaps() {
     let Some((page, zaps)) = EDITOR.with_borrow(|editor| {
         let editor = editor.as_ref()?;
-        Some((editor.zapping.clone()?, editor.editing.boost.zaps.clone()))
+        Some((editor.zapping?, editor.editing.boost.zaps.clone()))
     }) else {
         return;
     };
     if let Some(context) = ZAP_CONTEXT.get() {
         let expression = format!("globalThis.arbaleteZap?.zaps({})", json!(zaps));
         send(
-            &page,
+            page,
             "Runtime.evaluate",
             json!({ "expression": expression, "contextId": context }),
         );
@@ -575,10 +579,10 @@ fn zap(on: bool) {
     let page = EDITOR.with_borrow_mut(|editor| editor.as_mut().map(|editor| editor.zapping.take()));
     let Some(page) = page else { return };
     if let Some(page) = page {
-        stop_zap(&page);
+        stop_zap(page);
     }
     if on && let Some(browser) = edited_page() {
-        ZAP_FRAMES.set(send(&browser, "Page.getFrameTree", json!({})));
+        ZAP_FRAMES.set(send(browser, "Page.getFrameTree", json!({})));
         EDITOR.with_borrow_mut(|editor| {
             if let Some(editor) = editor.as_mut() {
                 editor.zapping = Some(browser);
@@ -589,7 +593,7 @@ fn zap(on: bool) {
 }
 
 /// Stops the zap picker in a page: its world stays until the next document.
-fn stop_zap(page: &Browser) {
+fn stop_zap(page: Page) {
     if let Some(context) = ZAP_CONTEXT.take() {
         send(
             page,
@@ -614,7 +618,7 @@ thread_local! {
 }
 
 /// The page answered a step of the zap picker's start, or its picker spoke.
-fn zap_message(browser: &Browser, message: &serde_json::Value) {
+fn zap_message(browser: Page, message: &serde_json::Value) {
     if message["id"] == ZAP_FRAMES.get()
         && let Some(frame) = message["result"]["frameTree"]["frame"]["id"].as_str()
     {
@@ -706,7 +710,7 @@ const PAGE_GLOBALS: &str = "(() => { const frame = document.createElement('ifram
 fn ask_globals() {
     if let Some(page) = edited_page() {
         let params = json!({ "expression": PAGE_GLOBALS, "returnByValue": true });
-        GLOBALS.set(send(&page, "Runtime.evaluate", params));
+        GLOBALS.set(send(page, "Runtime.evaluate", params));
     }
 }
 

@@ -8,7 +8,7 @@ use super::*;
 
 /// The profile's preference CEF takes the source picked from, once: "screen:<id>:0",
 /// "window:<id>:0" or "arbalete-tab:<browser id>".
-const SOURCE: &str = "arbalete.display_media_source";
+pub(crate) const SOURCE: &str = "arbalete.display_media_source";
 /// The commands that end a page's screen sharing, and move it to the tab in `SOURCE`; whether
 /// they can run tells whether it shares, and may move.
 const STOP: i32 = 0x4152_4201;
@@ -25,7 +25,7 @@ enum Shared {
 /// The screen sharing going on, the last one started.
 struct Sharing {
     /// The page sharing, like a call's.
-    page: Browser,
+    page: Page,
     /// Its site, like `meet.google.com`, and its profile, whose tabs it may share.
     site: String,
     profile: ProfileId,
@@ -43,17 +43,9 @@ thread_local! {
     static SHARING: RefCell<Option<Sharing>> = const { RefCell::new(None) };
 }
 
-/// Lets the app set the source picked in each profile's preferences.
-pub(super) fn register_source(registrar: &mut PreferenceRegistrar) {
-    if let Some(mut empty) = value_create() {
-        empty.set_string(Some(&CefString::from("")));
-        registrar.add_preference(Some(&CefString::from(SOURCE)), Some(&mut empty));
-    }
-}
-
 /// Has `page`, of `site`, share `source`, from the picker: "screen:<id>:0", "window:<id>:0" or
 /// "tab:<tab id>". Whether it is one the page can share.
-pub(super) fn choose(page: &Browser, site: &str, source: &str) -> bool {
+pub(super) fn choose(page: Page, site: &str, source: &str) -> bool {
     let shared = if source.starts_with("screen:") {
         Shared::Screen
     } else if source.starts_with("window:") {
@@ -74,7 +66,7 @@ pub(super) fn choose(page: &Browser, site: &str, source: &str) -> bool {
         return false;
     }
     SHARING.set(Some(Sharing {
-        page: page.clone(),
+        page,
         site: site.to_string(),
         profile,
         shared,
@@ -87,48 +79,31 @@ pub(super) fn choose(page: &Browser, site: &str, source: &str) -> bool {
 }
 
 /// Puts the source in the preference of `page`'s profile, a tab's as its page.
-fn set_source(page: &Browser, shared: Shared, source: &str) -> bool {
+fn set_source(page: Page, shared: Shared, source: &str) -> bool {
     let source = match shared {
         Shared::Tab(tab) => match awake_page(tab) {
-            Some(browser) => format!("arbalete-tab:{}", browser.identifier()),
+            Some(browser) => format!("arbalete-tab:{}", browser.id()),
             None => return false,
         },
         _ => source.to_string(),
     };
-    let Some(context) = page.host().and_then(|host| host.request_context()) else {
-        return false;
-    };
-    let Some(mut value) = value_create() else {
-        return false;
-    };
-    value.set_string(Some(&CefString::from(source.as_str())));
-    // Not empty: cef passes an empty string as none, which CEF turns down.
-    let mut error = CefString::from(" ");
-    let set = context.set_preference(
-        Some(&CefString::from(SOURCE)),
-        Some(&mut value),
-        Some(&mut error),
-    ) == 1;
-    if !set {
-        eprintln!("cannot set the screen sharing's source: {error}");
-    }
-    set
+    page.set_preference(SOURCE, &source)
 }
 
 /// The live page of a tab.
-fn tab_page(tab: NodeId) -> Option<Browser> {
-    PAGES.with_borrow(|pages| Some(pages.get(&tab)?.browser.clone()))
+fn tab_page(tab: NodeId) -> Option<Page> {
+    PAGES.with_borrow(|pages| Some(pages.get(&tab)?.browser))
 }
 
 /// A tab's page, loaded hidden if it was not, and running: a frozen page draws nothing to share.
-fn awake_page(tab: NodeId) -> Option<Browser> {
+fn awake_page(tab: NodeId) -> Option<Page> {
     load_hidden(tab);
     let (browser, frozen) = PAGES.with_borrow_mut(|pages| {
         let live = pages.get_mut(&tab)?;
-        Some((live.browser.clone(), std::mem::take(&mut live.frozen)))
+        Some((live.browser, std::mem::take(&mut live.frozen)))
     })?;
     if frozen {
-        set_frozen(browser.host().as_ref(), false);
+        set_frozen(browser, false);
     }
     Some(browser)
 }
@@ -141,7 +116,7 @@ fn is_web(url: &str) -> bool {
 /// The tabs the picker offers, like Chrome's: web pages' of the asking page's profile, in every
 /// Space, but the asking one's; the loaded ones first, then by title. A page asleep loads once
 /// picked.
-pub(super) fn shareable_tabs(asking: &Browser) -> Vec<serde_json::Value> {
+pub(super) fn shareable_tabs(asking: Page) -> Vec<serde_json::Value> {
     let asking = owning_tab(asking);
     let mut tabs: Vec<_> = STATE.with_borrow(|state| {
         let sidebar = &state.sidebar;
@@ -190,14 +165,13 @@ pub(super) fn is_shared(tab: NodeId) -> bool {
 
 /// Learns whether `page` shares its screen still, as its use of the camera, the microphone or
 /// the screen changes.
-pub(super) fn media_changed(page: &Browser) {
-    let Some(host) = page.host() else { return };
-    let sharing = host.can_execute_chrome_command(STOP) == 1;
-    let movable = host.can_execute_chrome_command(SWITCH) == 1;
+pub(crate) fn media_changed(page: Page) {
+    let sharing = page.can_run_command(STOP);
+    let movable = page.can_run_command(SWITCH);
     let changed = SHARING.with_borrow_mut(|current| {
         let Some(sharing_page) = current
             .as_mut()
-            .filter(|current| current.page.identifier() == page.identifier())
+            .filter(|current| current.page.id() == page.id())
         else {
             return false;
         };
@@ -221,7 +195,7 @@ fn started<R>(read: impl FnOnce(&Sharing) -> R) -> Option<R> {
     SHARING.with_borrow_mut(|current| {
         if current
             .as_ref()
-            .is_some_and(|sharing| sharing.page.is_valid() != 1)
+            .is_some_and(|sharing| !sharing.page.is_open())
         {
             *current = None;
         }
@@ -237,7 +211,7 @@ pub(super) fn offers_instead(tab: NodeId, url: &str, profile: ProfileId) -> bool
             matches!(sharing.shared, Shared::Tab(shared) if shared != tab)
                 && sharing.movable
                 && sharing.profile == profile
-                && owning_tab(&sharing.page) != Some(tab)
+                && owning_tab(sharing.page) != Some(tab)
         })
         .unwrap_or(false)
 }
@@ -259,15 +233,13 @@ pub(super) fn share_instead(tab: NodeId) {
     if !offers_instead_of(tab) {
         return;
     }
-    let Some(page) = started(|sharing| sharing.page.clone()) else {
+    let Some(page) = started(|sharing| sharing.page) else {
         return;
     };
-    if !set_source(&page, Shared::Tab(tab), "") {
+    if !set_source(page, Shared::Tab(tab), "") {
         return;
     }
-    if let Some(host) = page.host() {
-        host.execute_chrome_command(SWITCH, WindowOpenDisposition::CURRENT_TAB);
-    }
+    page.run_command(SWITCH);
     SHARING.with_borrow_mut(|current| {
         if let Some(sharing) = current.as_mut() {
             sharing.shared = Shared::Tab(tab);
@@ -281,8 +253,8 @@ pub(super) fn share_instead(tab: NodeId) {
 
 /// Ends the screen sharing.
 pub(super) fn stop_sharing() {
-    if let Some(host) = started(|sharing| sharing.page.host()).flatten() {
-        host.execute_chrome_command(STOP, WindowOpenDisposition::CURRENT_TAB);
+    if let Some(page) = started(|sharing| sharing.page) {
+        page.run_command(STOP);
     }
 }
 
@@ -308,7 +280,7 @@ pub(super) fn sync_sharing_bar() {
         let instead = offers_instead_of(shown);
         started(|sharing| {
             // The page sharing, or its Picture in Picture window's opener.
-            let sharing_shown = owning_tab(&sharing.page) == Some(shown);
+            let sharing_shown = owning_tab(sharing.page) == Some(shown);
             let shared_shown = sharing.shared == Shared::Tab(shown);
             if sharing.hidden || !(sharing_shown || shared_shown || instead) {
                 return None;

@@ -1,13 +1,14 @@
 //! The main window and the UI it shows.
-//!
-//! The `cef` crate's default callbacks return 0, which means "no" or "cancel": every callback the app
-//! relies on is implemented explicitly.
 
 use crate::command::{
     Button, ButtonView, Command, DownloadAction, ExtensionTarget, HitTarget, InspectorPanel,
-    LittleAction, MediaAction, PeekAction, Setting, ShortcutEdit, SiteData, Target, Zoom,
+    LittleAction, MediaAction, PeekAction, Setting, ShortcutEdit, SiteData, Target,
 };
 use crate::downloads::{self, Download};
+use crate::engine::{
+    self, Auth, Decision, Disposition, DownloadControl, DownloadInfo, MediaRequest, MenuParams,
+    Page, Permission, Point, PopupRequest, PromptRequest, Rect, Size,
+};
 use crate::extensions;
 use crate::menu::{self, Action};
 use crate::permissions;
@@ -25,7 +26,7 @@ use arbalete_core::store::Place;
 use arbalete_core::undo::Edits;
 use arbalete_core::url_routing::Destination;
 use arbalete_core::{favicon, store};
-use cef::*;
+
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::cell::{Cell, RefCell};
@@ -52,6 +53,7 @@ mod github_folders;
 mod history_ui;
 mod import_cookies;
 mod import_passwords;
+pub(crate) use import_passwords::{passwords_loaded, passwords_title};
 mod import_ui;
 mod inspector;
 mod layout;
@@ -81,19 +83,25 @@ mod windows;
 
 use app_links::*;
 use archive::*;
+pub(crate) use auth_prompt::ask_auth;
 use auth_prompt::*;
 pub use boosts::{page_closed as boosts_page_closed, page_created as boosts_page_created};
 use capture::*;
 pub use chrome_pages::*;
+pub(crate) use chrome_pages::{
+    chrome_task_loaded, chrome_window_closed, chrome_window_opened, stray_closed, stray_opened,
+};
 pub use commands::*;
 pub use content::*;
 use downloads_ui::*;
 use easels::*;
+pub(crate) use find::found;
 use find::*;
 use github_folders::*;
 use history_ui::*;
 use import_ui::*;
 use inspector::*;
+pub(crate) use inspector::{inspector_closing, inspector_console, inspector_loading};
 pub use layout::*;
 pub use little::*;
 use media::*;
@@ -104,11 +112,16 @@ use overlay::*;
 pub use pages::*;
 pub use peek::*;
 use permission_prompt::*;
+pub(crate) use permission_prompt::{
+    media_requested, permission_prompt, permission_prompt_dismissed,
+};
 pub use picture::*;
 use print::*;
 pub use profiles::opened_web_data;
+pub(crate) use profiles::profile_opened;
 use profiles::*;
 use screen_share::*;
+pub(crate) use screen_share::{SOURCE as SCREEN_SOURCE, media_changed};
 pub use scripting::*;
 pub use session::*;
 pub use settings_ui::*;
@@ -174,8 +187,6 @@ const PAGE_TOOLBAR_HEIGHT: i32 = 33;
 const START_URL: &str = "https://www.wikipedia.org/";
 
 thread_local! {
-    /// Each profile's web data, `None` while CEF initializes it (create_profile_context).
-    static CONTEXTS: RefCell<HashMap<ProfileId, Option<RequestContext>>> = RefCell::default();
     /// The live page of each tab shown since it opened, hidden while another tab is shown:
     /// switching back to it does not load it again.
     static PAGES: RefCell<HashMap<NodeId, Live>> = RefCell::default();
@@ -184,7 +195,6 @@ thread_local! {
     static CLOSED_PAGES: RefCell<HashMap<NodeId, (Live, i64)>> = RefCell::default();
     /// The import assistant, shown above the page; created the first time it is shown, as most
     /// sessions never import.
-    static IMPORT_VIEW: RefCell<Option<Panel>> = const { RefCell::new(None) };
     static IMPORT: RefCell<Option<Spot>> = const { RefCell::new(None) };
     /// The native panels' places changed, which the interface learns soon (surfaces_changed).
     static SURFACES_DUE: Cell<bool> = const { Cell::new(false) };
@@ -205,15 +215,13 @@ thread_local! {
     static ACTIVE_LITTLE: Cell<Option<u32>> = const { Cell::new(None) };
     /// Links other apps asked to open before the main window existed.
     static PENDING_LINKS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-    /// The settings, in a window of their own while it is open.
-    static SETTINGS_VIEW: RefCell<Option<BrowserView>> = const { RefCell::new(None) };
     /// The window Chromium asks the user in, for an extension's optional permissions or its
     /// removal (extensions::ChromeTask).
-    static PERMISSION_WINDOW: RefCell<Option<Window>> = const { RefCell::new(None) };
+    static PERMISSION_WINDOW: RefCell<Option<engine::ChromeWindow>> = const { RefCell::new(None) };
     /// That window is invisible, but for its sheet.
     static PERMISSION_WINDOW_HIDDEN: Cell<bool> = const { Cell::new(false) };
-    /// The browsers Chromium opened by itself (StrayClient), until an install closes them.
-    static STRAYS: RefCell<Vec<Browser>> = const { RefCell::new(Vec::new()) };
+    /// The browsers Chromium opened by itself (stray_opened), until an install closes them.
+    static STRAYS: RefCell<Vec<Page>> = const { RefCell::new(Vec::new()) };
     /// The welcome flow shows: extensions to add from the Web Store wait for it to end.
     static ONBOARDING_SHOWN: Cell<bool> = const { Cell::new(false) };
     /// Extensions are being added from the Web Store (extensions::install_from_store): the
@@ -243,7 +251,7 @@ thread_local! {
     /// The downloads, kept across sessions, most recent last.
     static DOWNLOADS: RefCell<Vec<Download>> = const { RefCell::new(Vec::new()) };
     /// What cancels each download in progress, by its id in the list.
-    static DOWNLOAD_CALLBACKS: RefCell<HashMap<u32, DownloadItemCallback>> = RefCell::default();
+    static DOWNLOAD_CALLBACKS: RefCell<HashMap<u32, DownloadControl>> = RefCell::default();
     /// The browsers the import assistant lists, which its choices refer to by index.
     static SOURCES: RefCell<Vec<browsers::Browser>> = const { RefCell::new(Vec::new()) };
     /// An import is reading the browsers' data, on a thread of its own.
@@ -292,7 +300,7 @@ thread_local! {
     /// The sidebar's width as a drag of its edge began, while it goes on.
     static SIDEBAR_DRAG: Cell<Option<i32>> = const { Cell::new(None) };
     /// The extensions' bridge's browser (make_bridge).
-    static BRIDGE: RefCell<Option<Browser>> = const { RefCell::new(None) };
+    static BRIDGE: RefCell<Option<Page>> = const { RefCell::new(None) };
     /// Where the focused window was and the other windows as quitting started, which the
     /// session keeps while they close.
     static QUIT_WINDOWS: RefCell<Option<(Option<Place>, Vec<store::Window>)>> =
@@ -348,20 +356,14 @@ impl Spot {
 fn surfaces_changed() {
     #[cfg(target_os = "macos")]
     if !SURFACES_DUE.replace(true) {
-        post_task(ThreadId::UI, Some(&mut SyncSurfaces::new()));
+        engine::post(sync_surfaces);
     }
 }
 
-wrap_task! {
-    struct SyncSurfaces {}
-
-    impl Task {
-        fn execute(&self) {
-            SURFACES_DUE.set(false);
-            #[cfg(target_os = "macos")]
-            in_each_window(sync_native_surfaces);
-        }
-    }
+fn sync_surfaces() {
+    SURFACES_DUE.set(false);
+    #[cfg(target_os = "macos")]
+    in_each_window(sync_native_surfaces);
 }
 
 /// What a window holds of its own: its views, the page it shows and its panels' state.
@@ -391,9 +393,6 @@ struct Win {
     #[cfg(target_os = "macos")]
     picture: RefCell<Option<(NodeId, String)>>,
     window: RefCell<Option<MainWindow>>,
-    /// Beside the card, at the window's left edge. It must not reach under the card: a web view
-    /// below the overlays receives no real mouse event on macOS, only synthesized ones.
-    sidebar: RefCell<Option<Panel>>,
     /// The card while the sidebar slides, on its way to where the sidebar's mode puts it
     /// (card_rect).
     sliding_card: RefCell<Option<Rect>>,
@@ -402,22 +401,17 @@ struct Win {
     panes_sent: RefCell<Option<String>>,
     /// The tab whose page the window shows.
     shown: Cell<Option<NodeId>>,
-    /// Shown above the page, to open tabs.
-    overlay_view: RefCell<Option<Panel>>,
+    /// The Command Bar, shown above the page, to open tabs.
     overlay: RefCell<Option<Spot>>,
     /// A second sidebar, shown above the page while the sidebar is hidden.
-    reveal_view: RefCell<Option<Panel>>,
     reveal: RefCell<Option<Spot>>,
     /// The tabs of the split shown, in order, and how it lays them out: empty while none shows.
     split: RefCell<(Vec<NodeId>, Option<SplitLayout>)>,
-    /// The find bar, at the top right corner of the page it searches; created the first time it is
-    /// shown.
-    find_view: RefCell<Option<Panel>>,
+    /// The find bar, at the top right corner of the page it searches.
     find: RefCell<Option<Spot>>,
     /// The page whose find bar the window shows, or would (find::sync_find), by its browser.
     find_for: Cell<Option<i32>>,
     /// A Space's theme picker, beside the sidebar.
-    theme_view: RefCell<Option<Panel>>,
     theme: RefCell<Option<Spot>>,
     /// How far down the window the pointer was as the theme picker opened, which it centers on.
     theme_at: Cell<Option<i32>>,
@@ -425,7 +419,6 @@ struct Win {
     /// shows beside.
     theme_beside: Cell<Option<(i32, i32)>>,
     /// The site controls' panel, under their button.
-    site_view: RefCell<Option<Panel>>,
     site: RefCell<Option<Spot>>,
     /// Where the site controls' button was, in the window, when they were last shown: their
     /// panel, and the extension popups opened from it, show under it.
@@ -495,24 +488,18 @@ impl Win {
             #[cfg(target_os = "macos")]
             picture: RefCell::new(None),
             window: RefCell::new(None),
-            sidebar: RefCell::new(None),
             sliding_card: RefCell::new(None),
             #[cfg(target_os = "macos")]
             panes_sent: RefCell::new(None),
             shown: Cell::new(None),
-            overlay_view: RefCell::new(None),
             overlay: RefCell::new(None),
-            reveal_view: RefCell::new(None),
             reveal: RefCell::new(None),
             split: RefCell::default(),
-            find_view: RefCell::new(None),
             find: RefCell::new(None),
             find_for: Cell::new(None),
-            theme_view: RefCell::new(None),
             theme: RefCell::new(None),
             theme_at: Cell::new(None),
             theme_beside: Cell::new(None),
-            site_view: RefCell::new(None),
             site: RefCell::new(None),
             site_button: RefCell::new(None),
             site_height: Cell::new(1),
@@ -696,7 +683,7 @@ const MAX_CLOSED: usize = 25;
 /// What the UI shows.
 #[derive(Default)]
 struct UiState {
-    page: Page,
+    page: PageState,
     sidebar: Sidebar,
     /// Closed tabs, the last one at the end, the [`MAX_CLOSED`] last ones until the app quits.
     closed: Vec<Closed>,
@@ -960,14 +947,14 @@ fn icon_url(profile: ProfileId, source: &str) -> String {
 /// The loading state of the shown page; its title and url belong to the active tab.
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Page {
+struct PageState {
     loading: bool,
     can_go_back: bool,
     can_go_forward: bool,
 }
 
 /// Changes the page and sends the state to the UI.
-fn update_page(change: impl FnOnce(&mut Page)) {
+fn update_page(change: impl FnOnce(&mut PageState)) {
     STATE.with_borrow_mut(|state| change(&mut state.page));
     send_state();
 }
@@ -994,8 +981,7 @@ fn send_state() {
     // Each window's sidebar shows its own Space and tab.
     in_each_window(|| {
         let json = STATE.with_borrow(UiState::to_json).to_string();
-        dispatch(&win().sidebar, "arbalete:state", &json);
-        dispatch(&win().reveal_view, "arbalete:state", &json);
+        send_surface("sidebar", "arbalete:state", &json);
     });
     // Extensions see the displayed Space's profile in front, with its selected tab as its active
     // tab; an incognito window's, its profile's, in front only for those allowed in incognito
@@ -1008,13 +994,13 @@ fn send_state() {
             let NodeKind::Tab(tab) = &sidebar.node(selected)?.kind else {
                 return None;
             };
-            let browser = PAGES.with_borrow(|pages| Some(pages.get(&selected)?.browser.clone()));
+            let browser = PAGES.with_borrow(|pages| Some(pages.get(&selected)?.browser));
             Some(extensions::ActiveTab {
-                page: browser.as_ref().map(Browser::identifier),
+                page: browser.map(Page::id),
                 url: tab.url.clone(),
                 title: tab.label().to_string(),
                 favicon: tab.favicon.clone(),
-                loading: browser.is_some_and(|browser| browser.is_loading() == 1),
+                loading: browser.is_some_and(|browser| browser.is_loading()),
                 incognito,
             })
         });
@@ -1030,11 +1016,11 @@ fn send_state() {
         let little = littles.iter().find(|l| Some(l.id) == ACTIVE_LITTLE.get())?;
         let browser = little.browser();
         let tab = extensions::ActiveTab {
-            page: browser.as_ref().map(Browser::identifier),
+            page: browser.map(Page::id),
             url: little.url.clone(),
             title: little.title.clone(),
             favicon: None,
-            loading: browser.is_some_and(|browser| browser.is_loading() == 1),
+            loading: browser.is_some_and(|browser| browser.is_loading()),
             incognito: false,
         };
         Some((little.profile, Some(tab)))
@@ -1048,7 +1034,7 @@ fn show_library_page() {
     if win().sidebar_mode.get() == SidebarMode::Hidden {
         set_sidebar(SidebarMode::Shown);
     }
-    dispatch(&win().sidebar, "arbalete:open-library", "null");
+    send_surface("sidebar", "arbalete:open-library", "null");
 }
 
 /// Gives one of the native interface's surfaces in the window, by name, like the Command Bar's,
@@ -1056,39 +1042,6 @@ fn show_library_page() {
 fn send_surface(surface: &str, name: &str, detail: &str) {
     #[cfg(target_os = "macos")]
     crate::native::event(win().id, surface, name, detail);
-}
-
-/// Gives the native interface's surface standing for one of the window's places, like the
-/// sidebar's, an event: its name and its JSON detail.
-fn dispatch<T>(view: &RefCell<Option<T>>, name: &str, detail: &str) {
-    #[cfg(target_os = "macos")]
-    if let Some(surface) = native_surface(std::ptr::from_ref(view).cast()) {
-        crate::native::event(win().id, surface, name, detail);
-    }
-}
-
-/// The native interface's surface that stands for a web view, which gets its events. The
-/// revealed sidebar's events also go to the docked one's (shown_sidebar), which the native
-/// sidebar stands for in every mode.
-#[cfg(target_os = "macos")]
-fn native_surface(view: *const ()) -> Option<&'static str> {
-    let current = win();
-    let place = |cell: &RefCell<Option<Panel>>| std::ptr::from_ref(cell).cast::<()>();
-    [
-        (place(&current.sidebar), "sidebar"),
-        (place(&current.overlay_view), "overlay"),
-        (place(&current.find_view), "find"),
-        (place(&current.site_view), "site"),
-        (place(&current.theme_view), "theme"),
-        (
-            SETTINGS_VIEW.with(|cell| std::ptr::from_ref(cell).cast()),
-            "settings",
-        ),
-        (IMPORT_VIEW.with(|cell| place(cell)), "import"),
-    ]
-    .into_iter()
-    .find(|(native, _)| std::ptr::eq(view, *native))
-    .map(|(_, surface)| surface)
 }
 
 /// Shows the native panels where the app places them (Spot), after every command and layout,
@@ -1099,14 +1052,14 @@ fn sync_native_surfaces() {
     // hides.
     sync_find();
     let current = win();
-    for (view, overlay) in [
-        (&current.overlay_view, &current.overlay),
-        (&current.find_view, &current.find),
-        (&current.site_view, &current.site),
-        (&current.theme_view, &current.theme),
+    for (surface, overlay) in [
+        ("overlay", &current.overlay),
+        ("find", &current.find),
+        ("site", &current.site),
+        ("theme", &current.theme),
     ] {
         if let Some(overlay) = overlay.with_borrow(Clone::clone) {
-            mirror(view, &overlay);
+            mirror(surface, &overlay);
         }
     }
     sync_permission_prompt();
@@ -1114,22 +1067,20 @@ fn sync_native_surfaces() {
     sync_auth_prompt();
     boosts::place_boost_editor();
     if let Some(overlay) = IMPORT.with_borrow(Clone::clone) {
-        IMPORT_VIEW.with(|view| mirror(view, &overlay));
+        mirror("import", &overlay);
     }
     send_panes();
 }
 
 /// Shows a native panel where its spot is, if it shows.
 #[cfg(target_os = "macos")]
-fn mirror(view: &RefCell<Option<Panel>>, overlay: &Spot) {
-    if let Some(surface) = native_surface(std::ptr::from_ref(view).cast()) {
-        crate::native::surface(
-            win().id,
-            surface,
-            overlay.is_visible() == 1,
-            &overlay.bounds(),
-        );
-    }
+fn mirror(surface: &str, overlay: &Spot) {
+    crate::native::surface(
+        win().id,
+        surface,
+        overlay.is_visible() == 1,
+        &overlay.bounds(),
+    );
 }
 
 pub fn displayed_profile() -> ProfileId {
@@ -1173,16 +1124,13 @@ fn focus_sidebar() {
     if let Some(window) = win().window.with_borrow(Clone::clone) {
         window.activate();
     }
-    if let Some(sidebar) = &win().sidebar.with_borrow(Clone::clone) {
-        sidebar.request_focus();
-    }
 }
 
 /// A tab's live page, in its profile's web data.
 struct Live {
     profile: ProfileId,
     /// Drawn in a native container of the interface, rather than in a CEF view (decision 0002).
-    browser: Browser,
+    browser: Page,
     /// Since when it is hidden, in milliseconds since the epoch.
     hidden_since: Option<i64>,
     /// Frozen by Chromium: its scripts and timers stop until it shows again.
@@ -1218,36 +1166,21 @@ fn now() -> i64 {
     since_epoch.as_millis().try_into().unwrap_or(i64::MAX)
 }
 
-fn no_width() -> i32 {
-    0
-}
-
-/// A place in the window that a panel of the native interface shows over, `height` tall when a
-/// layout stacks it: an empty view, without a page of its own.
-fn place_view(width: fn() -> i32, height: i32) -> Panel {
-    panel_create(Some(&mut PlaceDelegate::new(width, height))).expect("a place")
-}
-
-wrap_panel_delegate! {
-    struct PlaceDelegate {
-        width: fn() -> i32,
-        height: i32,
-    }
-
-    impl ViewDelegate {
-        fn preferred_size(&self, _view: Option<&mut View>) -> Size {
-            Size { width: (self.width)(), height: self.height }
-        }
-    }
-
-    impl PanelDelegate {}
-}
-
 /// The site of a url: its host and port, or the url itself when it has no host, like about:blank.
 fn site(url: &str) -> &str {
     url.split_once("://")
         .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
         .unwrap_or(url)
+}
+
+/// Counts one of the app's own pages made.
+pub(crate) fn app_page_created() {
+    OPEN_BROWSERS.set(OPEN_BROWSERS.get() + 1);
+}
+
+/// Counts one of the app's own pages closed.
+pub(crate) fn app_page_closed() {
+    browser_closed();
 }
 
 /// Counts a browser closed, and quits once the last one is.
@@ -1256,7 +1189,7 @@ fn browser_closed() {
     if OPEN_BROWSERS.get() == 0 {
         // A delayed task never runs once the loop has quit.
         save_pending();
-        quit_message_loop();
+        engine::quit();
     } else if CLOSING.get() {
         // A browser ready to close while another is not yet cancels the window's close, and with
         // it the ready one's: ask again, or the last ones never close.

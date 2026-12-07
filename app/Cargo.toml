@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [[bin]]
 name = "arbalete_helper"
-path = "src/bin/helper.rs"
+path = "src/engine/helper.rs"
 
 [package.metadata.cef.bundle]
 helper_name = "arbalete_helper"

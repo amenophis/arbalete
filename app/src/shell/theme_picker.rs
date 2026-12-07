@@ -22,7 +22,7 @@ pub(super) fn show_theme_picker(id: SpaceId, beside: Option<(i32, i32)>) {
         return;
     };
     let detail = json!({ "space": id, "theme": theme });
-    dispatch(&win().theme_view, "arbalete:theme", &detail.to_string());
+    send_surface("theme", "arbalete:theme", &detail.to_string());
     #[cfg(target_os = "macos")]
     win().theme_at.set(crate::mac::pointer_y());
     win().theme_beside.set(beside);

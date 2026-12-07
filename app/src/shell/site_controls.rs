@@ -6,7 +6,7 @@ use super::*;
 pub(super) struct ExtensionPopup {
     /// Its extension's id.
     id: String,
-    browser: Browser,
+    browser: Page,
     /// Where the site controls' button is in the main window, which the popup opens under;
     /// without one, as for an options page, it opens over the main window's middle.
     button: Option<Rect>,
@@ -113,54 +113,45 @@ pub(super) fn send_site_controls(url: &str) {
     let settings = app_settings();
     let awake = settings.awake_sites.iter().any(|awake| awake == site(url));
     let detail = json!({ "url": shown_url(url), "site": site(url), "awake": awake, "developer": developer_mode(url), "suspends": settings.suspend_tabs, "picture": !settings.no_picture_sites.iter().any(|blocked| blocked == site(url)), "pictures": settings.picture_in_picture, "extensions": extensions, "permissions": site_permissions(url), "boosts": boosts::site_boosts(url) });
-    dispatch(&win().site_view, "arbalete:show", &detail.to_string());
+    send_surface("site", "arbalete:show", &detail.to_string());
 }
 
 /// What the shown page's site, at `url`, was allowed or blocked, unlike Chromium's default, for
 /// its site controls.
 fn site_permissions(url: &str) -> Vec<serde_json::Value> {
-    let Some(context) = shown_context() else {
+    let Some(page) = content() else {
         return Vec::new();
     };
-    let url = CefString::from(url);
     permissions::remembered()
         .into_iter()
-        .filter_map(|capability| {
-            let setting = capability.setting?;
-            let value = context.content_setting(Some(&url), Some(&url), setting);
-            let decided = [ContentSettingValues::ALLOW, ContentSettingValues::BLOCK];
-            let default = context.content_setting(None, None, setting);
-            (decided.contains(&value) && value != default).then(|| {
+        .filter_map(|permission| {
+            let decision = page.decision(Some(url), permission)?;
+            let default = page.decision(None, permission)?;
+            let decided = [Decision::Allow, Decision::Block].contains(&decision);
+            (decided && decision != default).then(|| {
+                let capability = permissions::capability(permission);
                 json!({
-                    "setting": setting.get_raw(),
+                    "setting": permission.id(),
                     "text": capability.asks,
                     "symbol": capability.symbol,
-                    "allowed": value == ContentSettingValues::ALLOW,
+                    "allowed": decision == Decision::Allow,
                 })
             })
         })
         .collect()
 }
 
-/// The shown page's profile's web data, which keeps its sites' permissions.
-fn shown_context() -> Option<RequestContext> {
-    content()?.host()?.request_context()
-}
-
-/// Allows or blocks a permission, by the content setting that keeps it, for the shown page's
-/// site; without a value, forgets every permission the site was allowed or blocked. Its site
-/// controls show it.
-pub(super) fn set_site_permissions(setting: Option<u32>, value: ContentSettingValues) {
-    let (Some(context), Some(url)) = (shown_context(), selected_url()) else {
+/// Allows or blocks a permission, by its id, for the shown page's site; without one, forgets
+/// every permission the site was allowed or blocked. Its site controls show it.
+pub(super) fn set_site_permissions(permission: Option<u32>, decision: Decision) {
+    let (Some(page), Some(url)) = (content(), selected_url()) else {
         return;
     };
-    let address = CefString::from(url.as_str());
-    let settings = permissions::remembered()
+    let kept = permissions::remembered()
         .into_iter()
-        .filter_map(|capability| capability.setting)
-        .filter(|kept| setting.is_none_or(|setting| kept.get_raw() == setting));
-    for kept in settings {
-        context.set_content_setting(Some(&address), Some(&address), kept, value);
+        .filter(|kept| permission.is_none_or(|id| Permission::from_id(id) == Some(*kept)));
+    for kept in kept {
+        page.decide(&url, kept, decision);
     }
     send_site_controls(&url);
 }
@@ -184,7 +175,7 @@ pub(super) fn place_site_controls() {
     let mut bounds = under(&button, &size, &window);
     bounds.y += BEAK_GAP - PANEL_GAP;
     let beak = button.x + button.width / 2 - bounds.x;
-    dispatch(&win().site_view, "arbalete:beak", &beak.to_string());
+    send_surface("site", "arbalete:beak", &beak.to_string());
     controller.set_bounds(Some(&bounds));
 }
 
@@ -192,26 +183,9 @@ pub(super) fn place_site_controls() {
 /// site controls: macOS's certificate sheet on the window.
 pub(super) fn show_certificate() {
     hide_site_controls();
-    let certificate = content()
-        .and_then(|browser| browser.host())
-        .and_then(|host| host.visible_navigation_entry())
-        .and_then(|entry| entry.sslstatus())
-        .and_then(|status| status.x509_certificate());
-    let Some(certificate) = certificate else {
+    let Some(chain) = content().and_then(Page::certificate_chain) else {
         return;
     };
-    let mut issuers: Vec<Option<BinaryValue>> =
-        (0..certificate.issuer_chain_size()).map(|_| None).collect();
-    certificate.derencoded_issuer_chain(Some(&mut issuers));
-    let chain: Vec<Vec<u8>> = std::iter::once(certificate.derencoded())
-        .chain(issuers)
-        .flatten()
-        .map(|der| {
-            let mut bytes = vec![0; der.size()];
-            der.data(Some(&mut bytes), 0);
-            bytes
-        })
-        .collect();
     #[cfg(target_os = "macos")]
     crate::native::certificate(win().id, &chain);
 }
@@ -257,34 +231,19 @@ pub(super) fn open_extension_popup(id: &str) {
     open_extension_window(profile, id.to_string(), url, Some(button));
 }
 
-/// Opens an extension's page in a small window of its own, like its popup's (PopupClient): under
+/// Opens an extension's page in a small window of its own, like its popup's: under
 /// `button`, or without one over the main window's middle, once its page has a size
 /// (show_extension_popup).
 fn open_extension_window(profile: ProfileId, id: String, url: String, button: Option<Rect>) {
     #[cfg(target_os = "macos")]
-    let info = WindowInfo {
-        parent_view: match crate::native::extension_popup_view(win().id) {
-            Some(view) => view,
-            None => return,
-        },
-        // The page's own size, once it has one.
-        bounds: Rect {
-            x: 0,
-            y: 0,
-            width: 25,
-            height: 25,
-        },
-        runtime_style: RuntimeStyle::ALLOY,
-        ..Default::default()
+    let Some(view) = crate::native::extension_popup_view(win().id) else {
+        return;
     };
-    let Some(browser) = browser_host_create_browser_sync(
-        Some(&info),
-        Some(&mut PopupClient::new(profile, url)),
-        Some(&CefString::from("about:blank")),
-        Some(&BrowserSettings::default()),
-        None,
-        profile_context(profile).as_mut(),
-    ) else {
+    #[cfg(not(target_os = "macos"))]
+    let view = std::ptr::null_mut();
+    let kind = engine::PageKind::ExtensionPopup { profile, url };
+    let context = profile_context(profile);
+    let Some(browser) = engine::open_page(view, "about:blank", kind, context.as_ref()) else {
         return;
     };
     win().extension_popup.set(Some(ExtensionPopup {
@@ -320,15 +279,13 @@ pub(super) fn open_extension_options(id: &str) {
 fn show_extension_popup(size: &Size) {
     let Some((browser, button)) = win().extension_popup.with_borrow(|popup| {
         let popup = popup.as_ref()?;
-        Some((popup.browser.clone(), popup.button.clone()))
+        Some((popup.browser, popup.button.clone()))
     }) else {
         return;
     };
     #[cfg(target_os = "macos")]
     crate::native::extension_popup_show(win().id, button.as_ref(), size);
-    if let Some(host) = browser.host() {
-        host.set_focus(1);
-    }
+    browser.focus(true);
 }
 
 /// Closes the extension popup, if one is open: its window goes as its page closes
@@ -341,138 +298,65 @@ pub fn close_extension_popup() {
         .extension_popup_closed
         .set(Some((popup.id.clone(), Instant::now())));
     extensions::popup_closed();
-    if let Some(host) = popup.browser.host() {
-        host.close_browser(1);
+    popup.browser.close(true);
+}
+
+/// The popup's blank page has loaded: its own may be prepared, then loaded. Before, DevTools may
+/// not keep the shim for the next document.
+pub(crate) fn extension_popup_loaded(profile: ProfileId, browser: Page, url: &str, loaded: &str) {
+    if loaded == "about:blank" {
+        extensions::popup_created(profile, browser, url);
     }
 }
 
-// Quits the app when its last browser closes, and opens popups as tabs. `profile` is the profile
-// of a content view's browser, `None` for the app's own UI.
-wrap_client! {
-    struct PopupClient {
-        profile: ProfileId,
-        url: String,
+/// The popup's page took its size.
+pub(crate) fn extension_popup_sized(size: &Size) {
+    show_extension_popup(size);
+}
+
+/// An extension's popup's links open tabs: one clicked with ⇧, which would open a window, shows
+/// in Peek, like Arc's.
+pub(crate) fn extension_popup_opens(
+    page: &str,
+    url: String,
+    disposition: Disposition,
+    user_gesture: bool,
+) {
+    if !(popup_allowed(user_gesture.into()) && page_may_open(page, &url)) {
+        return;
     }
-
-    impl Client {
-        fn life_span_handler(&self) -> Option<LifeSpanHandler> {
-            Some(PopupLifeSpan::new())
-        }
-
-        fn display_handler(&self) -> Option<DisplayHandler> {
-            Some(PopupDisplayHandler::new())
-        }
-
-        fn load_handler(&self) -> Option<LoadHandler> {
-            Some(PopupLoadHandler::new(self.profile, self.url.clone()))
-        }
+    if disposition == Disposition::NewWindow {
+        post(Command::Peek(url));
+    } else {
+        open_tab(&url);
     }
 }
 
-// The popup's blank page has loaded: its own may be prepared, then loaded. Before, DevTools may
-// not keep the shim for the next document.
-wrap_load_handler! {
-    struct PopupLoadHandler {
-        profile: ProfileId,
-        url: String,
-    }
-
-    impl LoadHandler {
-        fn on_load_end(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, _http_status_code: i32) {
-            let blank = frame.is_some_and(|frame| frame.is_main() == 1 && CefString::from(&frame.url()).to_string() == "about:blank");
-            if let Some(browser) = browser.filter(|_| blank) {
-                extensions::popup_created(self.profile, browser, &self.url);
-            }
-        }
-    }
+/// The popup's window goes with it, which the engine would otherwise close through the window's
+/// own close button, asking the app to close the popup again.
+pub(crate) fn extension_popup_closing(browser: Page) -> bool {
+    let view = if browser.is_open() {
+        browser.native_view() as usize
+    } else {
+        0
+    };
+    let browser = browser.id();
+    engine::post(move || remove_extension_popup(browser, view));
+    true
 }
 
-wrap_display_handler! {
-    struct PopupDisplayHandler {}
-
-    impl DisplayHandler {
-        fn on_auto_resize(&self, _browser: Option<&mut Browser>, new_size: Option<&Size>) -> i32 {
-            if let Some(size) = new_size {
-                show_extension_popup(size);
-            }
-            1
-        }
+/// Takes a closing extension popup's window away, which destroys its browser; the app
+/// forgets it, when the extension closed it itself.
+fn remove_extension_popup(browser: i32, view: usize) {
+    let closing = win().extension_popup.with_borrow(|popup| {
+        popup
+            .as_ref()
+            .is_some_and(|popup| popup.browser.id() == browser)
+    });
+    if closing {
+        win().extension_popup.set(None);
+        extensions::popup_closed();
     }
-}
-
-// An extension's popup, whose links open tabs.
-wrap_life_span_handler! {
-    struct PopupLifeSpan {}
-
-    impl LifeSpanHandler {
-        fn on_before_popup(
-            &self,
-            _browser: Option<&mut Browser>,
-            frame: Option<&mut Frame>,
-            _popup_id: i32,
-            target_url: Option<&CefString>,
-            _target_frame_name: Option<&CefString>,
-            target_disposition: WindowOpenDisposition,
-            user_gesture: i32,
-            _popup_features: Option<&PopupFeatures>,
-            _window_info: Option<&mut WindowInfo>,
-            _client: Option<&mut Option<Client>>,
-            _settings: Option<&mut BrowserSettings>,
-            _extra_info: Option<&mut Option<DictionaryValue>>,
-            _no_javascript_access: Option<&mut i32>,
-        ) -> i32 {
-            let page = frame.map(|frame| CefString::from(&frame.url()).to_string()).unwrap_or_default();
-            let Some(url) = target_url.map(CefString::to_string).filter(|url| popup_allowed(user_gesture) && page_may_open(&page, url)) else { return 1 };
-            // A link clicked with ⇧, which would open a window, shows in Peek, like Arc's.
-            if target_disposition == WindowOpenDisposition::NEW_WINDOW {
-                post(Command::Peek(url));
-            } else {
-                open_tab(&url);
-            }
-            1
-        }
-
-        fn on_after_created(&self, _browser: Option<&mut Browser>) {
-            OPEN_BROWSERS.set(OPEN_BROWSERS.get() + 1);
-        }
-
-        /// Its window goes with it, which CEF would otherwise close through the window's own
-        /// close button, asking the app to close the popup again.
-        fn do_close(&self, browser: Option<&mut Browser>) -> i32 {
-            let Some(browser) = browser else { return 0 };
-            let view = browser.host().map(|host| host.window_handle() as usize).unwrap_or(0);
-            post_task(
-                ThreadId::UI,
-                Some(&mut RemoveExtensionPopup::new(browser.identifier(), view)),
-            );
-            1
-        }
-
-        fn on_before_close(&self, _browser: Option<&mut Browser>) {
-            browser_closed();
-        }
-    }
-}
-
-wrap_task! {
-    struct RemoveExtensionPopup {
-        browser: i32,
-        view: usize,
-    }
-
-    impl Task {
-        /// Takes a closing extension popup's window away, which destroys its browser; the app
-        /// forgets it, when the extension closed it itself.
-        fn execute(&self) {
-            let closing = win().extension_popup.with_borrow(|popup| {
-                popup.as_ref().is_some_and(|popup| popup.browser.identifier() == self.browser)
-            });
-            if closing {
-                win().extension_popup.set(None);
-                extensions::popup_closed();
-            }
-            #[cfg(target_os = "macos")]
-            crate::native::extension_popup_closed(self.view as *mut std::ffi::c_void);
-        }
-    }
+    #[cfg(target_os = "macos")]
+    crate::native::extension_popup_closed(view as *mut std::ffi::c_void);
 }

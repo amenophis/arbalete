@@ -7,42 +7,30 @@ use super::*;
 pub(super) struct AuthRequest {
     /// What the prompt's answer names it by.
     id: u64,
-    browser: Browser,
+    browser: Page,
     /// The window in front as it came, which shows its prompt unless the page is a tab's.
     window: u32,
     host: String,
     realm: String,
     proxy: bool,
-    callback: AuthCallback,
+    auth: Auth,
 }
 
-wrap_task! {
-    pub(super) struct AskAuth {
-        browser: Browser,
-        host: String,
-        realm: String,
-        proxy: bool,
-        callback: AuthCallback,
-    }
-
-    impl Task {
-        /// Keeps the request until the user answers it in the sign-in prompt.
-        fn execute(&self) {
-            let id = NEXT_AUTH_REQUEST.get();
-            NEXT_AUTH_REQUEST.set(id + 1);
-            let request = AuthRequest {
-                id,
-                browser: self.browser.clone(),
-                window: FOCUSED.get(),
-                host: self.host.clone(),
-                realm: self.realm.clone(),
-                proxy: self.proxy,
-                callback: self.callback.clone(),
-            };
-            AUTH_REQUESTS.with_borrow_mut(|requests| requests.push(request));
-            surfaces_changed();
-        }
-    }
+/// Keeps the request until the user answers it in the sign-in prompt.
+pub(crate) fn ask_auth(browser: Page, host: String, realm: String, proxy: bool, auth: Auth) {
+    let id = NEXT_AUTH_REQUEST.get();
+    NEXT_AUTH_REQUEST.set(id + 1);
+    let request = AuthRequest {
+        id,
+        browser,
+        window: FOCUSED.get(),
+        host,
+        realm,
+        proxy,
+        auth,
+    };
+    AUTH_REQUESTS.with_borrow_mut(|requests| requests.push(request));
+    surfaces_changed();
 }
 
 /// Gives the request `id` the user name and password the user signed in with, or turns it down.
@@ -53,27 +41,24 @@ pub(super) fn answer_auth(id: u64, credentials: Option<(String, String)>) {
     });
     let Some(request) = request else { return };
     match credentials {
-        Some((user, password)) => request.callback.cont(
-            Some(&CefString::from(user.as_str())),
-            Some(&CefString::from(password.as_str())),
-        ),
-        None => request.callback.cancel(),
+        Some((user, password)) => request.auth.answer(Some((&user, &password))),
+        None => request.auth.answer(None),
     }
     surfaces_changed();
 }
 
 /// Turns down the requests to sign in of `browser`'s page.
-pub(super) fn forget_auth(browser: &Browser) {
-    let id = browser.identifier();
+pub(super) fn forget_auth(browser: Page) {
+    let id = browser.id();
     let forgotten: Vec<_> = AUTH_REQUESTS.with_borrow_mut(|requests| {
         requests
-            .extract_if(.., |request| request.browser.identifier() == id)
+            .extract_if(.., |request| request.browser.id() == id)
             .collect()
     });
     if !forgotten.is_empty() {
         forgotten
             .iter()
-            .for_each(|request| request.callback.cancel());
+            .for_each(|request| request.auth.answer(None));
         surfaces_changed();
     }
 }
@@ -83,12 +68,12 @@ pub(super) fn forget_auth(browser: &Browser) {
 #[cfg(target_os = "macos")]
 pub(super) fn sync_auth_prompt() {
     AUTH_REQUESTS.with_borrow_mut(|requests| {
-        requests.retain(|request| request.browser.is_valid() == 1);
+        requests.retain(|request| request.browser.is_open());
     });
     let shown = AUTH_REQUESTS.with_borrow(|requests| {
         let request = requests
             .iter()
-            .find(|request| shows_page(&request.browser, request.window))?;
+            .find(|request| shows_page(request.browser, request.window))?;
         Some(json!({
             "id": request.id,
             "host": request.host,

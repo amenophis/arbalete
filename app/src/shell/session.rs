@@ -60,17 +60,7 @@ pub(super) fn save_at_quit() {
 /// Writes the changes waiting to be in a moment, unless it is already planned.
 pub(super) fn save_later() {
     if !SAVE_POSTED.replace(true) {
-        post_delayed_task(ThreadId::UI, Some(&mut SavePending::new()), SAVE_DELAY_MS);
-    }
-}
-
-wrap_task! {
-    struct SavePending {}
-
-    impl Task {
-        fn execute(&self) {
-            save_pending();
-        }
+        engine::post_delayed(SAVE_DELAY_MS, save_pending);
     }
 }
 

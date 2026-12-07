@@ -104,16 +104,14 @@ const HAND_DETACHED: &str = r#"(() => {
 })()"#;
 
 /// Starts watching a tab's page's sound, in its documents to come and its current one.
-pub(super) fn sound_page_created(browser: &Browser) {
-    if let Some(host) = browser.host() {
-        watch(&host, None);
-    }
+pub(super) fn sound_page_created(browser: Page) {
+    watch(browser, None);
 }
 
 /// Watches the sound of a page's frames, or of a frame of another site (`session`), which runs
 /// apart and has a DevTools session of its own: a video embedded from another site, like
 /// YouTube's, plays there.
-fn watch(host: &BrowserHost, session: Option<&str>) {
+fn watch(host: Page, session: Option<&str>) {
     // New documents run the scripts added for them only while the Page domain is enabled.
     let script = json!({ "source": WATCH_SOUND, "worldName": WORLD, "runImmediately": true });
     let hand = json!({ "source": HAND_DETACHED, "runImmediately": true });
@@ -133,35 +131,33 @@ fn watch(host: &BrowserHost, session: Option<&str>) {
 /// gets only so (page_sound). The Runtime domain, which would give it to them, stays disabled:
 /// with it, the page's console calls read their arguments for DevTools, which bot checks like
 /// DataDome's look for, turning the page away as automated.
-fn bind(host: &BrowserHost, session: Option<&str>) {
+fn bind(host: Page, session: Option<&str>) {
     let binding = json!({ "name": BINDING, "executionContextName": WORLD });
     send(host, session, "Runtime.addBinding", binding);
 }
 
 /// Sends a page's DevTools session a message, or a session of one of its frames.
-fn send(host: &BrowserHost, session: Option<&str>, method: &str, params: serde_json::Value) {
+fn send(host: Page, session: Option<&str>, method: &str, params: serde_json::Value) {
     let mut message = json!({ "id": unanswered_id(), "method": method, "params": params });
     if let Some(session) = session {
         message["sessionId"] = json!(session);
     }
-    host.send_dev_tools_message(Some(message.to_string().as_bytes()));
+    host.send_devtools(&message.to_string());
 }
 
 /// Learns from a message of a page's DevTools session what one of its frames plays, or that
 /// frames went: its main frame's document, whose frames play none yet, or a frame of another
 /// site. Watches each frame of another site as it comes, and hands what the page tells of its
 /// Media Session's actions to media.rs.
-pub fn page_sound(browser: &Browser, message: &serde_json::Value) {
+pub fn page_sound(browser: Page, message: &serde_json::Value) {
     // Frames are told apart by their session and the name each gives itself.
     let session = message["sessionId"].as_str().unwrap_or_default();
     let method = message["method"].as_str().unwrap_or_default();
     let params = &message["params"];
-    if method == "Page.frameNavigated"
-        && let Some(host) = browser.host()
-    {
-        bind(&host, Some(session).filter(|session| !session.is_empty()));
+    if method == "Page.frameNavigated" {
+        bind(browser, Some(session).filter(|session| !session.is_empty()));
         if session.is_empty() {
-            bind_session(&host);
+            bind_session(browser);
         }
     }
     let told = match method {
@@ -183,19 +179,17 @@ pub fn page_sound(browser: &Browser, message: &serde_json::Value) {
         )),
         "Target.attachedToTarget" => {
             if params["targetInfo"]["type"] == "iframe"
-                && let (Some(session), Some(host)) = (params["sessionId"].as_str(), browser.host())
+                && let Some(session) = params["sessionId"].as_str()
             {
-                watch(&host, Some(session));
+                watch(browser, Some(session));
             }
             return;
         }
         _ => return,
     };
-    let page = browser.identifier();
+    let page = browser.id();
     let changed = PAGES.with_borrow_mut(|pages| {
-        let live = pages
-            .values_mut()
-            .find(|live| live.browser.identifier() == page)?;
+        let live = pages.values_mut().find(|live| live.browser.id() == page)?;
         let before = (live.frames.clone(), live.played);
         match told {
             Told::Frame(frame, media) => {

@@ -10,16 +10,16 @@ pub(super) struct Little {
     pub(super) profile: ProfileId,
     /// Its page, in a view of the native window.
     #[cfg(target_os = "macos")]
-    browser: Browser,
+    browser: Page,
     pub(super) url: String,
     pub(super) title: String,
 }
 
 impl Little {
     /// Its page's browser, once made.
-    pub(super) fn browser(&self) -> Option<Browser> {
+    pub(super) fn browser(&self) -> Option<Page> {
         #[cfg(target_os = "macos")]
-        return Some(self.browser.clone());
+        return Some(self.browser);
     }
 }
 
@@ -109,16 +109,14 @@ pub(super) fn open_popup(size: Option<(i32, i32)>) -> Option<(u32, *mut std::ffi
 
 /// Makes a popup CEF made its Little Arbalete window's page, with the keyboard.
 #[cfg(target_os = "macos")]
-pub(super) fn popup_created(id: u32, profile: ProfileId, browser: &Browser) {
-    if let Some(host) = browser.host() {
-        host.set_focus(1);
-    }
+pub(super) fn popup_created(id: u32, profile: ProfileId, browser: Page) {
+    browser.focus(true);
     extensions::page_created(profile, browser);
     LITTLE.with_borrow_mut(|littles| {
         littles.push(Little {
             id,
             profile,
-            browser: browser.clone(),
+            browser,
             url: String::new(),
             title: String::new(),
         })
@@ -129,38 +127,22 @@ pub(super) fn popup_created(id: u32, profile: ProfileId, browser: &Browser) {
 /// Makes a Little Arbalete window's page, in `profile`, on `url`, in its window's `view`, with
 /// the keyboard.
 #[cfg(target_os = "macos")]
-fn little_page(view: *mut std::ffi::c_void, profile: ProfileId, url: &str) -> Option<Browser> {
-    let info = WindowInfo {
-        parent_view: view,
-        // Any size: the window gives the page its own.
-        bounds: Rect {
-            x: 0,
-            y: 0,
-            width: 800,
-            height: 600,
-        },
-        runtime_style: RuntimeStyle::ALLOY,
-        ..Default::default()
-    };
+fn little_page(view: *mut std::ffi::c_void, profile: ProfileId, url: &str) -> Option<Page> {
     let start = if url.is_empty() { "about:blank" } else { url };
-    let browser = browser_host_create_browser_sync(
-        Some(&info),
-        Some(&mut ContentClient::new(profile, true, None)),
-        Some(&CefString::from(start)),
-        Some(&BrowserSettings::default()),
-        None,
-        profile_context(profile).as_mut(),
-    )?;
-    if let Some(host) = browser.host() {
-        host.set_focus(1);
-    }
+    let kind = engine::PageKind::Content {
+        profile,
+        little: true,
+        popup: None,
+    };
+    let browser = engine::open_page(view, start, kind, profile_context(profile).as_ref())?;
+    browser.focus(true);
     // The extensions learn it, as they learn the tabs' pages.
-    extensions::page_created(profile, &browser);
+    extensions::page_created(profile, browser);
     Some(browser)
 }
 
 /// A Little Arbalete window's page's browser.
-fn little_browser(id: u32) -> Option<Browser> {
+fn little_browser(id: u32) -> Option<Page> {
     LITTLE.with_borrow(|littles| littles.iter().find(|l| l.id == id)?.browser())
 }
 
@@ -168,8 +150,8 @@ fn little_browser(id: u32) -> Option<Browser> {
 /// closing closes the window (RemoveLittle).
 pub(super) fn close_little(id: u32) {
     #[cfg(target_os = "macos")]
-    if let Some(host) = little_browser(id).and_then(|browser| browser.host()) {
-        host.close_browser(0);
+    if let Some(page) = little_browser(id) {
+        page.close(false);
     }
 }
 
@@ -186,13 +168,8 @@ pub fn little_can_close(id: u32) -> bool {
 
 /// The Little Arbalete window whose page is `browser`, if any.
 #[cfg(target_os = "macos")]
-pub(super) fn little_of(browser: &Browser) -> Option<u32> {
-    LITTLE.with_borrow(|littles| {
-        littles
-            .iter()
-            .find(|l| browser.is_same(Some(&mut l.browser.clone())) == 1)
-            .map(|l| l.id)
-    })
+pub(super) fn little_of(browser: Page) -> Option<u32> {
+    LITTLE.with_borrow(|littles| littles.iter().find(|l| browser == l.browser).map(|l| l.id))
 }
 
 /// Runs what a Little Arbalete window's bar asks for.
@@ -205,8 +182,8 @@ pub(super) fn little_action(id: u32, action: LittleAction) {
             }
         }
         LittleAction::Navigate(url) => {
-            if let Some(frame) = little_browser(id).and_then(|browser| browser.main_frame()) {
-                frame.load_url(Some(&CefString::from(url_to_load(&url).as_str())));
+            if let Some(page) = little_browser(id) {
+                page.load(url_to_load(&url).as_str());
             }
         }
         LittleAction::OpenInSpace(space) => {
@@ -231,7 +208,7 @@ fn set_little_profile(id: u32, profile: ProfileId) {
             let little = littles
                 .iter()
                 .find(|l| l.id == id && l.profile != profile)?;
-            Some((little.browser.clone(), little.url.clone()))
+            Some((little.browser, little.url.clone()))
         });
         let (Some((old, url)), Some(view)) = (found, crate::native::little_page(id)) else {
             return;
@@ -245,23 +222,19 @@ fn set_little_profile(id: u32, profile: ProfileId) {
                 little.profile = profile;
             }
         });
-        REPLACED_LITTLE_PAGES.with_borrow_mut(|pages| pages.push(old.identifier()));
-        extensions::page_closed(old.identifier());
-        if let Some(host) = old.host() {
-            host.close_browser(1);
-        }
+        REPLACED_LITTLE_PAGES.with_borrow_mut(|pages| pages.push(old.id()));
+        extensions::page_closed(old.id());
+        old.close(true);
         send_little(id);
     }
 }
 
 /// Changes what a Little Arbalete window's bar shows of its page, if `browser` is one's page.
-pub(super) fn little_changed(browser: &mut Browser, change: impl FnOnce(&mut Little)) {
+pub(super) fn little_changed(browser: Page, change: impl FnOnce(&mut Little)) {
     let id = LITTLE.with_borrow_mut(|littles| {
-        let little = littles.iter_mut().find(|little| {
-            little
-                .browser()
-                .is_some_and(|mut page| browser.is_same(Some(&mut page)) == 1)
-        })?;
+        let little = littles
+            .iter_mut()
+            .find(|little| little.browser().is_some_and(|page| browser == page))?;
         change(little);
         Some(little.id)
     });
@@ -334,41 +307,19 @@ pub(super) fn focused_little() -> Option<u32> {
 }
 
 #[cfg(target_os = "macos")]
-wrap_task! {
-    pub(super) struct RemoveLittlePage {
-        view: usize,
-    }
-
-    impl Task {
-        /// Takes a Little Arbalete window's page out of it, another profile's having taken its
-        /// place, which destroys its browser.
-        fn execute(&self) {
-            crate::native::little_page_closed(self.view as *mut std::ffi::c_void);
-        }
-    }
-}
-
 #[cfg(target_os = "macos")]
-wrap_task! {
-    pub(super) struct RemoveLittle {
-        id: u32,
+/// Closes a Little Arbalete window, its page closing, which destroys the page's browser.
+pub(super) fn remove_little(id: u32) {
+    let page = LITTLE.with_borrow_mut(|littles| {
+        let at = littles.iter().position(|little| little.id == id)?;
+        Some(littles.remove(at).browser.id())
+    });
+    if let Some(page) = page {
+        extensions::page_closed(page);
     }
-
-    impl Task {
-        /// Closes a Little Arbalete window, its page closing, which destroys the page's browser.
-        fn execute(&self) {
-            let page = LITTLE.with_borrow_mut(|littles| {
-                let at = littles.iter().position(|little| little.id == self.id)?;
-                Some(littles.remove(at).browser.identifier())
-            });
-            if let Some(page) = page {
-                extensions::page_closed(page);
-            }
-            crate::native::little_closed(self.id);
-            if ACTIVE_LITTLE.get() == Some(self.id) {
-                ACTIVE_LITTLE.set(None);
-                send_state();
-            }
-        }
+    crate::native::little_closed(id);
+    if ACTIVE_LITTLE.get() == Some(id) {
+        ACTIVE_LITTLE.set(None);
+        send_state();
     }
 }

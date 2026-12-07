@@ -1,11 +1,11 @@
 //! The NSApplication subclass CEF requires on macOS, and the menus.
 
 use crate::command::{Command, InspectorPanel, Zoom};
+use crate::engine::{CefAppProtocol, CrAppControlProtocol, CrAppProtocol};
 use crate::menu::{Action, Entry};
 use crate::settings::{Keys, Priority, Settings};
 use crate::swipe::{Phase, Scroll};
 use block2::RcBlock;
-use cef::application_mac::{CefAppProtocol, CrAppControlProtocol, CrAppProtocol};
 use objc2::{
     AnyThread, ClassType, DefinedClass, Encoding, MainThreadMarker, MainThreadOnly, RefEncode,
     define_class, extern_methods, msg_send,

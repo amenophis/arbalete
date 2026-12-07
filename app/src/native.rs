@@ -2,8 +2,8 @@
 //! detail, and sends commands (app/src/command.rs).
 
 use crate::command::Command;
+use crate::engine::{Rect, Size};
 use arbalete_core::store::Place;
-use cef::{Rect, Size};
 use std::ffi::{CStr, CString, c_char, c_void};
 
 unsafe extern "C" {
@@ -305,13 +305,7 @@ pub extern "C" fn arbalete_window_closed(window: u32) {
 
 /// Shows the About window, with the version of Chromium the app embeds.
 pub fn about() {
-    use cef::sys::{
-        CHROME_VERSION_BUILD, CHROME_VERSION_MAJOR, CHROME_VERSION_MINOR, CHROME_VERSION_PATCH,
-    };
-    let chromium = CString::new(format!(
-        "{CHROME_VERSION_MAJOR}.{CHROME_VERSION_MINOR}.{CHROME_VERSION_BUILD}.{CHROME_VERSION_PATCH}"
-    ))
-    .expect("no NUL");
+    let chromium = CString::new(crate::engine::chromium_version()).expect("no NUL");
     // SAFETY: a C string that lives through the call.
     unsafe { arbalete_ui_about(chromium.as_ptr()) };
 }
@@ -489,7 +483,7 @@ pub fn certificate(window: u32, chain: &[Vec<u8>]) {
 
 /// Puts the handles that resize a split's pages at `frames`, in the window's points from its top
 /// left corner, or takes them away without frames.
-pub fn split_handles(window: u32, stacked: bool, frames: &[cef::Rect]) {
+pub fn split_handles(window: u32, stacked: bool, frames: &[Rect]) {
     let values: Vec<f64> = frames
         .iter()
         .flat_map(|f| [f.x, f.y, f.width, f.height].map(f64::from))
@@ -615,7 +609,7 @@ pub fn page_status(view: *mut c_void, text: &str, instant: bool) {
 
 /// Shows Peek's scrim and controls around its card at `frame`, in the window's points from its
 /// top left corner, or takes them away without a frame.
-pub fn peek(window: u32, frame: Option<cef::Rect>) {
+pub fn peek(window: u32, frame: Option<Rect>) {
     let frame = frame.unwrap_or_default();
     // SAFETY: plain values.
     unsafe {
@@ -745,7 +739,7 @@ pub fn toast(window: u32, page: &Rect, toast: &str) {
 
 /// Tells where the card is, in the window's points from its top left corner, and whether it shows
 /// a page; without a frame, that it does not show alone.
-pub fn card(window: u32, frame: Option<cef::Rect>, empty: bool) {
+pub fn card(window: u32, frame: Option<Rect>, empty: bool) {
     let frame = frame.unwrap_or_default();
     // SAFETY: plain values.
     unsafe {

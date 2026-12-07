@@ -64,7 +64,7 @@ pub(super) struct Capturing {
     mode: CaptureMode,
     picture: Option<String>,
     blocks: Option<String>,
-    _observer: Option<Registration>,
+    _observer: Option<engine::DevToolsObserver>,
 }
 
 thread_local! {
@@ -75,10 +75,10 @@ thread_local! {
 /// Captures the shown page, like Arc's: the interface frames it on a color, or shows it in a veil
 /// where a drag picks the part to copy, save or edit.
 pub(super) fn capture(mode: CaptureMode) {
-    let Some(host) = content().and_then(|browser| browser.host()) else {
+    let Some(host) = content() else {
         return;
     };
-    let observer = host.add_dev_tools_message_observer(Some(&mut CaptureObserver::new()));
+    let observer = host.observe_devtools(capture_message);
     let area = mode == CaptureMode::Area;
     CAPTURING.set(Some(Capturing {
         mode,
@@ -93,51 +93,31 @@ pub(super) fn capture(mode: CaptureMode) {
     } else {
         json!({ "id": CAPTURE_ID, "method": "Page.captureScreenshot", "params": { "format": "png" } })
     };
-    host.send_dev_tools_message(Some(ask.to_string().as_bytes()));
+    host.send_devtools(&ask.to_string());
     if area {
         let params = json!({ "expression": BLOCKS_SCRIPT, "returnByValue": true });
         let ask = json!({ "id": BLOCKS_ID, "method": "Runtime.evaluate", "params": params });
-        host.send_dev_tools_message(Some(ask.to_string().as_bytes()));
+        host.send_devtools(&ask.to_string());
     }
 }
 
 /// Scrolls the page under a capture's veil, like Arc's, at `x` and `y` in its points, then takes
 /// its picture again once the scroll stops.
 pub(super) fn scroll_capture(dx: f64, dy: f64, x: f64, y: f64) {
-    let Some(host) = content().and_then(|browser| browser.host()) else {
+    let Some(host) = content() else {
         return;
     };
     let params = json!({ "type": "mouseWheel", "x": x, "y": y, "deltaX": dx, "deltaY": dy });
     let ask = json!({ "id": SCROLL_ID, "method": "Input.dispatchMouseEvent", "params": params });
-    host.send_dev_tools_message(Some(ask.to_string().as_bytes()));
+    host.send_devtools(&ask.to_string());
     let scroll = CAPTURE_SCROLLS.get() + 1;
     CAPTURE_SCROLLS.set(scroll);
-    post_delayed_task(ThreadId::UI, Some(&mut RetakeCapture::new(scroll)), 180);
+    engine::post_delayed(180, move || retake_capture(scroll));
 }
 
-wrap_task! {
-    struct RetakeCapture {
-        scroll: u32,
-    }
-
-    impl Task {
-        fn execute(&self) {
-            if CAPTURE_SCROLLS.get() == self.scroll && CAPTURING.with_borrow(Option::is_none) {
-                capture(CaptureMode::Area);
-            }
-        }
-    }
-}
-
-wrap_task! {
-    struct CaptureAnswer {
-        message: String,
-    }
-
-    impl Task {
-        fn execute(&self) {
-            capture_answered(&self.message);
-        }
+fn retake_capture(scroll: u32) {
+    if CAPTURE_SCROLLS.get() == scroll && CAPTURING.with_borrow(Option::is_none) {
+        capture(CaptureMode::Area);
     }
 }
 
@@ -152,8 +132,8 @@ fn capture_answered(message: &str) {
         let clip = json!({ "x": 0, "y": 0, "width": width, "height": height, "scale": 1 });
         let params = json!({ "format": "png", "captureBeyondViewport": true, "clip": clip });
         let ask = json!({ "id": CAPTURE_ID, "method": "Page.captureScreenshot", "params": params });
-        if let Some(host) = content().and_then(|browser| browser.host()) {
-            host.send_dev_tools_message(Some(ask.to_string().as_bytes()));
+        if let Some(page) = content() {
+            page.send_devtools(&ask.to_string());
         }
         return;
     }
@@ -184,22 +164,17 @@ fn capture_answered(message: &str) {
     }
 }
 
-// Brings a page's answers to a capture under way.
-wrap_dev_tools_message_observer! {
-    struct CaptureObserver {}
-
-    impl DevToolsMessageObserver {
-        fn on_dev_tools_message(&self, _browser: Option<&mut Browser>, message: Option<&[u8]>) -> i32 {
-            let Some(message) = message.and_then(|message| std::str::from_utf8(message).ok()) else {
-                return 0;
-            };
-            if !is_app_message(message) {
-                return 0;
-            }
-            post_task(ThreadId::UI, Some(&mut CaptureAnswer::new(message.to_string())));
-            1
-        }
+/// Brings a page's answers to a capture under way.
+fn capture_message(message: &[u8]) -> bool {
+    let Ok(message) = std::str::from_utf8(message) else {
+        return false;
+    };
+    if !is_app_message(message) {
+        return false;
     }
+    let message = message.to_string();
+    engine::post(move || capture_answered(&message));
+    true
 }
 
 /// Keeps a capture in the library's Media, like Arc's Save to Library: moved into the data

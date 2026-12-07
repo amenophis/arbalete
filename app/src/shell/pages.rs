@@ -76,8 +76,11 @@ pub(super) fn suspend_hidden_pages() {
             .filter_map(|(tab, live)| {
                 let hidden = now - live.hidden_since?;
                 let due = hidden >= unload_after;
-                (due || (hidden >= freeze_after && !live.frozen))
-                    .then(|| (*tab, live.browser.clone(), live.frozen && due))
+                (due || (hidden >= freeze_after && !live.frozen)).then_some((
+                    *tab,
+                    live.browser,
+                    live.frozen && due,
+                ))
             })
             .partition(|(_, _, unload)| !unload)
     });
@@ -91,9 +94,7 @@ pub(super) fn suspend_hidden_pages() {
     let params = serde_json::json!({ "expression": expression, "returnByValue": true });
     let message = serde_json::json!({ "id": extensions::PLAYING, "method": "Runtime.evaluate", "params": params });
     for (_, browser, _) in ask {
-        if let Some(host) = browser.host() {
-            host.send_dev_tools_message(Some(message.to_string().as_bytes()));
-        }
+        browser.send_devtools(&message.to_string());
     }
 }
 
@@ -102,33 +103,33 @@ pub(super) fn suspend_hidden_pages() {
 pub(super) fn snapshot_shown() {
     let params = serde_json::json!({ "format": "jpeg", "quality": 70 });
     let message = serde_json::json!({ "id": extensions::SNAPSHOT, "method": "Page.captureScreenshot", "params": params });
-    if let Some(host) = content().and_then(|browser| browser.host()) {
-        host.send_dev_tools_message(Some(message.to_string().as_bytes()));
+    if let Some(page) = content() {
+        page.send_devtools(&message.to_string());
     }
 }
 
 /// Covers a page opening again after it was unloaded with its picture as soon as it is made, or
 /// takes the picture away once it has loaded.
 #[cfg(target_os = "macos")]
-pub(super) fn cover_revived(browser: Option<&Browser>, loading: bool) {
+pub(super) fn cover_revived(browser: Option<Page>, loading: bool) {
     let Some(browser) = browser else { return };
     // A page being made, which its view does not hold yet, is MAKING's.
     let tab = page_tab(browser).or(MAKING.get());
-    let (Some(tab), Some(host)) = (tab, browser.host()) else {
+    let Some(tab) = tab.filter(|_| browser.is_open()) else {
         return;
     };
     if !loading {
-        crate::mac::uncover_page(host.window_handle());
+        crate::mac::uncover_page(browser.native_view());
     } else if REVIVED.with_borrow_mut(|revived| revived.remove(&tab))
         && let Some(jpeg) = SNAPSHOTS.with_borrow(|snapshots| snapshots.get(&tab).cloned())
     {
-        crate::mac::cover_page(host.window_handle(), &jpeg, None, 0.0);
+        crate::mac::cover_page(browser.native_view(), &jpeg, None, 0.0);
     }
 }
 
 /// Asks a page for the color at its top, like Arc's bar samples it: the background of what
 /// shows there, or of the page, unless it is transparent.
-pub(super) fn ask_top_color(browser: Option<&Browser>) {
+pub(super) fn ask_top_color(browser: Option<Page>) {
     let expression = r#"(() => {
         const fill = (node) => {
             const color = node && getComputedStyle(node).backgroundColor;
@@ -142,8 +143,8 @@ pub(super) fn ask_top_color(browser: Option<&Browser>) {
     })()"#;
     let params = serde_json::json!({ "expression": expression, "returnByValue": true });
     let message = serde_json::json!({ "id": extensions::TOP_COLOR, "method": "Runtime.evaluate", "params": params });
-    if let Some(host) = browser.and_then(Browser::host) {
-        host.send_dev_tools_message(Some(message.to_string().as_bytes()));
+    if let Some(browser) = browser {
+        browser.send_devtools(&message.to_string());
     }
 }
 
@@ -152,15 +153,13 @@ pub fn page_top_color(page: i32, color: &str) {
     let tab = PAGES.with_borrow(|pages| {
         pages
             .iter()
-            .find_map(|(tab, live)| (live.browser.identifier() == page).then_some(*tab))
+            .find_map(|(tab, live)| (live.browser.id() == page).then_some(*tab))
     });
     let Some(hex) = css_hex(color) else { return };
     let Some(tab) = tab else {
         // Peek's page tints its bar.
         let changed = PEEK.with_borrow_mut(|peek| {
-            let peek = peek
-                .as_mut()
-                .filter(|peek| peek.browser.identifier() == page)?;
+            let peek = peek.as_mut().filter(|peek| peek.browser.id() == page)?;
             (peek.color.as_ref() != Some(&hex)).then(|| peek.color = Some(hex))
         });
         if changed.is_some() {
@@ -230,7 +229,7 @@ pub(super) fn tab_picture(tab: NodeId) {
 /// Tells each window's interface of a tab's page picture.
 fn send_picture(tab: NodeId, jpeg: &str) {
     let detail = serde_json::json!({ "tab": tab, "jpeg": jpeg }).to_string();
-    in_each_window(|| dispatch(&win().sidebar, "arbalete:picture", &detail));
+    in_each_window(|| send_surface("sidebar", "arbalete:picture", &detail));
 }
 
 /// Keeps a page's picture, a JPEG in base64, for its tab.
@@ -238,7 +237,7 @@ pub fn page_snapshot(page: i32, jpeg: &str) {
     let tab = PAGES.with_borrow(|pages| {
         pages
             .iter()
-            .find_map(|(tab, live)| (live.browser.identifier() == page).then_some(*tab))
+            .find_map(|(tab, live)| (live.browser.id() == page).then_some(*tab))
     });
     if let Some(tab) = tab {
         SNAPSHOTS.with_borrow_mut(|snapshots| snapshots.insert(tab, jpeg.to_owned()));
@@ -273,12 +272,12 @@ pub(super) fn wake_frozen(wake: impl Fn(&str) -> bool) {
             .filter(|(tab, live)| live.frozen && tab_url(**tab).is_some_and(|url| wake(&url)))
             .map(|(_, live)| {
                 live.frozen = false;
-                live.browser.host()
+                live.browser
             })
             .collect()
     });
-    for host in woken {
-        set_frozen(host.as_ref(), false);
+    for page in woken {
+        set_frozen(page, false);
     }
 }
 
@@ -287,17 +286,17 @@ pub(super) fn wake_frozen(wake: impl Fn(&str) -> bool) {
 pub fn page_playing(page: i32, playing: bool) {
     let found = PAGES.with_borrow(|pages| {
         pages.iter().find_map(|(tab, live)| {
-            let browser = live.browser.clone();
-            (browser.identifier() == page).then(|| (*tab, live.hidden_since, browser.host()))
+            let browser = live.browser;
+            (browser.id() == page).then_some((*tab, live.hidden_since, browser))
         })
     });
-    let Some((tab, Some(hidden_since), host)) = found.filter(|_| !playing) else {
+    let Some((tab, Some(hidden_since), browser)) = found.filter(|_| !playing) else {
         return;
     };
     if now() - hidden_since >= current_suspend_delays().1 {
         unload_page(tab);
     } else {
-        set_frozen(host.as_ref(), true);
+        set_frozen(browser, true);
         PAGES.with_borrow_mut(|pages| {
             if let Some(live) = pages.get_mut(&tab) {
                 live.frozen = true;
@@ -307,12 +306,10 @@ pub fn page_playing(page: i32, playing: bool) {
 }
 
 /// Freezes a page through Chromium's DevTools, or makes it run again.
-pub(super) fn set_frozen(host: Option<&BrowserHost>, frozen: bool) {
+pub(super) fn set_frozen(page: Page, frozen: bool) {
     let state = if frozen { "frozen" } else { "active" };
     let message = serde_json::json!({ "id": unanswered_id(), "method": "Page.setWebLifecycleState", "params": { "state": state } });
-    if let Some(host) = host {
-        host.send_dev_tools_message(Some(message.to_string().as_bytes()));
-    }
+    page.send_devtools(&message.to_string());
 }
 
 #[cfg(test)]

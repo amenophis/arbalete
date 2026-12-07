@@ -10,11 +10,10 @@ thread_local! {
 }
 
 /// Lays out the page of `browser` on the default paper, then shows the print panel with it.
-pub(super) fn print(browser: &Browser) {
-    let Some(host) = browser.host() else { return };
-    let title = host
-        .visible_navigation_entry()
-        .map(|entry| CefString::from(&entry.title()).to_string())
+pub(super) fn print(browser: Page) {
+    let title = browser
+        .visible_entry()
+        .map(|entry| entry.title)
         .unwrap_or_default();
     let count = PRINTS.get() + 1;
     PRINTS.set(count);
@@ -26,35 +25,19 @@ pub(super) fn print(browser: &Browser) {
     let (paper_width, paper_height) = (0.0, 0.0);
     // Like Chrome's defaults: no background graphics, and the date, title, URL and page numbers
     // in the margins.
-    let settings = PdfPrintSettings {
-        paper_width,
-        paper_height,
-        display_header_footer: 1,
-        ..Default::default()
-    };
-    let path = CefString::from(path.to_string_lossy().as_ref());
-    host.print_to_pdf(
-        Some(&path),
-        Some(&settings),
-        Some(&mut PrintLaidOut::new(title)),
-    );
+    let path = path.to_string_lossy().to_string();
+    let written = path.clone();
+    browser.print_to_pdf(&path, paper_width, paper_height, move |ok| {
+        laid_out(&written, &title, ok)
+    });
 }
 
-// Shows the print panel once the PDF is written.
-wrap_pdf_print_callback! {
-    struct PrintLaidOut {
-        title: String,
+/// Shows the print panel once the PDF is written.
+fn laid_out(path: &str, title: &str, ok: bool) {
+    if !ok {
+        let _ = std::fs::remove_file(path);
+        return;
     }
-
-    impl PdfPrintCallback {
-        fn on_pdf_print_finished(&self, path: Option<&CefString>, ok: ::std::os::raw::c_int) {
-            let Some(path) = path.map(CefString::to_string) else { return };
-            if ok == 0 {
-                let _ = std::fs::remove_file(&path);
-                return;
-            }
-            #[cfg(target_os = "macos")]
-            crate::native::print_pdf(&path, &self.title);
-        }
-    }
+    #[cfg(target_os = "macos")]
+    crate::native::print_pdf(path, title);
 }

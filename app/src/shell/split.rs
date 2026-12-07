@@ -175,16 +175,16 @@ pub(super) fn send_panes() {
             .iter()
             .zip(split_rects())
             .map(|(&tab, rect)| {
-                let browser = PAGES.with_borrow(|pages| Some(pages.get(&tab)?.browser.clone()));
+                let browser = PAGES.with_borrow(|pages| Some(pages.get(&tab)?.browser));
                 let url = STATE
                     .with_borrow_mut(|state| state.sidebar.tab_mut(tab).map(|tab| tab.url.clone()));
                 let can = |back: bool| {
-                    browser.as_ref().is_some_and(|browser| {
-                        (if back {
+                    browser.is_some_and(|browser| {
+                        if back {
                             browser.can_go_back()
                         } else {
                             browser.can_go_forward()
-                        }) == 1
+                        }
                     })
                 };
                 let developer = url.as_deref().is_some_and(developer_mode);
@@ -194,7 +194,7 @@ pub(super) fn send_panes() {
                     "bar": PANE_BAR_HEIGHT,
                     "url": url.unwrap_or_default(),
                     "back": can(true), "forward": can(false),
-                    "loading": browser.as_ref().is_some_and(|browser| browser.is_loading() == 1),
+                    "loading": browser.as_ref().is_some_and(|browser| browser.is_loading()),
                     "focused": focused == Some(tab),
                     "color": top_color(tab),
                     "developer": developer,

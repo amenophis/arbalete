@@ -5,7 +5,7 @@ use super::*;
 /// Peek, like Arc's: a link shown over the window in a card, which its controls close or keep in
 /// a tab or a split.
 pub(super) struct Peek {
-    pub(super) browser: Browser,
+    pub(super) browser: Page,
     /// The color at the top of its page, as #rrggbb, which tints its bar, once known.
     pub(super) color: Option<String>,
 }
@@ -34,38 +34,24 @@ pub(super) fn peek(url: &str) {
     #[cfg(target_os = "macos")]
     crate::native::peek(win().id, Some(frame));
     #[cfg(target_os = "macos")]
-    let info = WindowInfo {
-        parent_view: match crate::native::peek_view(win().id) {
-            Some(view) => view,
-            None => return,
-        },
-        // Any size: the card gives the page its own.
-        bounds: Rect {
-            x: 0,
-            y: 0,
-            width: 800,
-            height: 600,
-        },
-        runtime_style: RuntimeStyle::ALLOY,
-        ..Default::default()
-    };
-    let profile = displayed_profile();
-    let mut context = profile_context(profile);
-    let Some(browser) = browser_host_create_browser_sync(
-        Some(&info),
-        Some(&mut ContentClient::new(profile, true, None)),
-        Some(&CefString::from(url)),
-        Some(&BrowserSettings::default()),
-        None,
-        context.as_mut(),
-    ) else {
+    let Some(view) = crate::native::peek_view(win().id) else {
         return;
     };
-    if let Some(host) = browser.host() {
-        host.set_focus(1);
-    }
+    #[cfg(not(target_os = "macos"))]
+    let view = std::ptr::null_mut();
+    let profile = displayed_profile();
+    let context = profile_context(profile);
+    let kind = engine::PageKind::Content {
+        profile,
+        little: true,
+        popup: None,
+    };
+    let Some(browser) = engine::open_page(view, url, kind, context.as_ref()) else {
+        return;
+    };
+    browser.focus(true);
     // The extensions learn it, and it tells the color at its top.
-    extensions::page_created(profile, &browser);
+    extensions::page_created(profile, browser);
     PEEK.set(Some(Peek {
         browser,
         color: None,
@@ -74,47 +60,39 @@ pub(super) fn peek(url: &str) {
 }
 
 /// Whether `browser` is Peek's page.
-pub(super) fn is_peek(browser: &Browser) -> bool {
-    PEEK.with_borrow(|peek| {
-        peek.as_ref()
-            .is_some_and(|peek| browser.is_same(Some(&mut peek.browser.clone())) == 1)
-    })
+pub(super) fn is_peek(browser: Page) -> bool {
+    PEEK.with_borrow(|peek| peek.as_ref().is_some_and(|peek| browser == peek.browser))
 }
 
 /// Gives Peek's bar its page's address, and whether it can go back or forward and loads.
 pub(super) fn send_peek() {
-    let Some((browser, color)) = PEEK.with_borrow(|peek| {
-        peek.as_ref()
-            .map(|peek| (peek.browser.clone(), peek.color.clone()))
-    }) else {
+    let Some((browser, color)) =
+        PEEK.with_borrow(|peek| peek.as_ref().map(|peek| (peek.browser, peek.color.clone())))
+    else {
         return;
     };
-    let url = browser
-        .main_frame()
-        .map(|frame| CefString::from(&frame.url()).to_string())
-        .unwrap_or_default();
+    let url = browser.url().unwrap_or_default();
     #[cfg(target_os = "macos")]
     crate::native::peek_bar(
         win().id,
         &shown_url(&url),
         color.as_deref().unwrap_or_default(),
-        browser.can_go_back() == 1,
-        browser.can_go_forward() == 1,
-        browser.is_loading() == 1,
+        browser.can_go_back(),
+        browser.can_go_forward(),
+        browser.is_loading(),
     );
 }
 
 /// Does what Peek's bar asks of its page.
 pub(super) fn peek_page(action: PeekAction) {
-    let Some(browser) = PEEK.with_borrow(|peek| peek.as_ref().map(|peek| peek.browser.clone()))
-    else {
+    let Some(browser) = PEEK.with_borrow(|peek| peek.as_ref().map(|peek| peek.browser)) else {
         return;
     };
     match action {
         PeekAction::Back => browser.go_back(),
         PeekAction::Forward => browser.go_forward(),
         PeekAction::Reload => browser.reload(),
-        PeekAction::Stop => browser.stop_load(),
+        PeekAction::Stop => browser.stop(),
     }
 }
 
@@ -149,13 +127,11 @@ pub(super) fn close_peek() {
     let Some(peek) = PEEK.take() else { return };
     #[cfg(target_os = "macos")]
     crate::native::peek(win().id, None);
-    extensions::page_closed(peek.browser.identifier());
+    extensions::page_closed(peek.browser.id());
     // Its card's view goes as it closes (BrowserLifeSpan's do_close), which CEF would otherwise
     // close the window of.
-    PEEK_CLOSING.set(Some((peek.browser.identifier(), win().id)));
-    if let Some(host) = peek.browser.host() {
-        host.close_browser(1);
-    }
+    PEEK_CLOSING.set(Some((peek.browser.id(), win().id)));
+    peek.browser.close(true);
 }
 
 /// Opens Peek's page in a tab of its own, or beside the selected tab in a split, and closes it.
@@ -170,10 +146,7 @@ pub(super) fn keep_peek(split: bool) {
         }
         return select_tab(tab);
     }
-    let url = PEEK.with_borrow(|peek| {
-        let frame = peek.as_ref()?.browser.main_frame()?;
-        Some(CefString::from(&frame.url()).to_string())
-    });
+    let url = PEEK.with_borrow(|peek| peek.as_ref()?.browser.url());
     close_peek();
     match url.filter(|url| !url.is_empty()) {
         Some(url) if split => open_in_pane(&url),

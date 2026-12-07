@@ -4,32 +4,32 @@ use super::*;
 
 /// Loads a url in the shown page.
 pub(super) fn load(url: &str) {
-    if let Some(frame) = content().and_then(|browser| browser.main_frame()) {
-        frame.load_url(Some(&CefString::from(url)));
+    if let Some(page) = content() {
+        page.load(url);
     }
 }
 
 /// The page the window shows.
-pub(super) fn content() -> Option<Browser> {
+pub(super) fn content() -> Option<Page> {
     let tab = win().shown.get()?;
-    PAGES.with_borrow(|pages| Some(pages.get(&tab)?.browser.clone()))
+    PAGES.with_borrow(|pages| Some(pages.get(&tab)?.browser))
 }
 
 /// Whether a browser is the shown page's.
-pub(super) fn is_shown(browser: Option<&mut Browser>) -> bool {
-    let (Some(browser), Some(mut shown)) = (browser, content()) else {
+pub(super) fn is_shown(browser: Option<Page>) -> bool {
+    let (Some(browser), Some(shown)) = (browser, content()) else {
         return false;
     };
-    browser.is_same(Some(&mut shown)) == 1
+    browser == shown
 }
 
 /// The tab whose page a browser is, if it is one's.
-pub(super) fn page_tab(browser: &Browser) -> Option<NodeId> {
-    let id = browser.identifier();
+pub(super) fn page_tab(browser: Page) -> Option<NodeId> {
+    let id = browser.id();
     PAGES.with_borrow(|pages| {
         pages
             .iter()
-            .find(|(_, live)| live.browser.identifier() == id)
+            .find(|(_, live)| live.browser.id() == id)
             .map(|(tab, _)| *tab)
     })
 }
@@ -139,21 +139,22 @@ fn page(tab: NodeId) -> Option<()> {
         mute_page(tab);
         return Some(());
     }
-    match CONTEXTS.with_borrow(|contexts| contexts.get(&profile).cloned()) {
-        Some(Some(mut context)) => {
+    match engine::profile_open(profile) {
+        Some(true) => {
+            let context = engine::context(profile)?;
             let start = if url.is_empty() { "about:blank" } else { &url };
             if SNAPSHOTS.with_borrow(|snapshots| snapshots.contains_key(&tab)) {
                 REVIVED.with_borrow_mut(|revived| revived.insert(tab));
             }
             MAKING.set(Some(tab));
-            let browser = make_page(tab, profile, start, &mut context);
+            let browser = make_page(tab, profile, start, &context);
             MAKING.set(None);
             let browser = browser?;
             add_page(tab, profile, browser);
             Some(())
         }
         // The tab shows once its profile's web data is ready.
-        Some(None) => None,
+        Some(false) => None,
         None => {
             create_profile_context(profile);
             None
@@ -162,10 +163,8 @@ fn page(tab: NodeId) -> Option<()> {
 }
 
 /// Makes a browser made for a tab, hidden until it shows, the tab's page.
-fn add_page(tab: NodeId, profile: ProfileId, browser: Browser) {
-    if let Some(host) = browser.host() {
-        host.was_hidden(1);
-    }
+fn add_page(tab: NodeId, profile: ProfileId, browser: Page) {
+    browser.set_hidden(true);
     PAGES.with_borrow_mut(|pages| {
         pages.insert(
             tab,
@@ -186,13 +185,13 @@ fn add_page(tab: NodeId, profile: ProfileId, browser: Browser) {
 
 /// Makes a popup CEF made in a tab's view (open_popup_tab) that tab's page, which shows, or
 /// loads behind the tab shown. CEF makes popups in the order it asked for them.
-pub(super) fn popup_tab_created(profile: ProfileId, browser: &Browser) {
+pub(super) fn popup_tab_created(profile: ProfileId, browser: Page) {
     let opening =
         OPENING_TABS.with_borrow_mut(|opening| (!opening.is_empty()).then(|| opening.remove(0)));
     let Some((_, tab, behind)) = opening else {
         return;
     };
-    add_page(tab, profile, browser.clone());
+    add_page(tab, profile, browser);
     if behind {
         load_hidden(tab);
     } else {
@@ -221,29 +220,18 @@ fn make_page(
     tab: NodeId,
     profile: ProfileId,
     url: &str,
-    context: &mut RequestContext,
-) -> Option<Browser> {
+    context: &engine::Context,
+) -> Option<Page> {
     #[cfg(target_os = "macos")]
-    let info = WindowInfo {
-        parent_view: crate::native::page_view(win().id, tab_number(tab))?,
-        // Any size: the container gives the page its own.
-        bounds: Rect {
-            x: 0,
-            y: 0,
-            width: 800,
-            height: 600,
-        },
-        runtime_style: RuntimeStyle::ALLOY,
-        ..Default::default()
+    let view = crate::native::page_view(win().id, tab_number(tab))?;
+    #[cfg(not(target_os = "macos"))]
+    let view = std::ptr::null_mut();
+    let kind = engine::PageKind::Content {
+        profile,
+        little: false,
+        popup: None,
     };
-    browser_host_create_browser_sync(
-        Some(&info),
-        Some(&mut ContentClient::new(profile, false, None)),
-        Some(&CefString::from(url)),
-        Some(&BrowserSettings::default()),
-        None,
-        Some(context),
-    )
+    engine::open_page(view, url, kind, Some(context))
 }
 
 /// The number the native interface knows a tab by.
@@ -260,24 +248,24 @@ pub(super) fn focus_page(tab: NodeId) {
     if has_easel_view(tab) {
         return crate::native::focus_page(tab_number(tab));
     }
-    let Some(host) = PAGES.with_borrow(|pages| pages.get(&tab)?.browser.host()) else {
+    let Some(page) = PAGES.with_borrow(|pages| Some(pages.get(&tab)?.browser)) else {
         return;
     };
     #[cfg(target_os = "macos")]
     crate::native::focus_page(tab_number(tab));
-    host.set_focus(1);
+    page.focus(true);
 }
 
 /// Shows or hides a tab's page where the card lays it out; Chromium learns it, which stops
 /// drawing a hidden page, unless its video goes on in Picture in Picture.
 fn show_page(tab: NodeId, shown: bool) {
-    let Some((host, profile)) = PAGES.with_borrow(|pages| {
+    let Some((page, profile)) = PAGES.with_borrow(|pages| {
         let live = pages.get(&tab)?;
-        Some((live.browser.host()?, live.profile))
+        Some((live.browser, live.profile))
     }) else {
         return;
     };
-    host.was_hidden((!shown).into());
+    page.set_hidden(!shown);
     if !shown {
         left_page(profile, tab);
         page_hidden(tab);
@@ -288,15 +276,14 @@ fn show_page(tab: NodeId, shown: bool) {
 pub(super) fn mute_page(tab: NodeId) {
     let muted =
         STATE.with_borrow_mut(|state| state.sidebar.tab_mut(tab).is_some_and(|tab| tab.muted));
-    let host = PAGES.with_borrow(|pages| pages.get(&tab)?.browser.host());
-    if let Some(host) = host {
-        host.set_audio_muted(muted.into());
+    if let Some(page) = PAGES.with_borrow(|pages| Some(pages.get(&tab)?.browser)) {
+        page.set_muted(muted);
     }
 }
 
 /// Makes a page usable once its browser exists: the extensions learn it, and it takes its tab's
 /// sound and, when shown, the card's corners.
-pub(super) fn content_created(profile: ProfileId, browser: Option<&mut Browser>) {
+pub(super) fn content_created(profile: ProfileId, browser: Option<Page>) {
     let Some(browser) = browser else { return };
     extensions::page_created(profile, browser);
     picture_page_created(browser);
@@ -331,25 +318,11 @@ fn show_content(tab: NodeId) {
     }
     // A picture of the page once drawn, for the pickers that show the tabs, like the screen
     // sharing's: a tab shown a few seconds has one.
-    post_delayed_task(
-        ThreadId::UI,
-        Some(&mut SnapshotShown::new()),
-        SNAPSHOT_AFTER_MS,
-    );
+    engine::post_delayed(SNAPSHOT_AFTER_MS, snapshot_shown);
 }
 
 /// How long after a tab shows its picture is taken.
 const SNAPSHOT_AFTER_MS: i64 = 1_500;
-
-wrap_task! {
-    struct SnapshotShown {}
-
-    impl Task {
-        fn execute(&self) {
-            snapshot_shown();
-        }
-    }
-}
 
 /// A page shows in one window at a time, like Arc's: this one takes a tab's page from another,
 /// which shows its picture instead, dimmed by its Space's color. Whether one showed it.
@@ -443,11 +416,11 @@ pub(super) fn wake_page(tab: NodeId) {
         live.hidden_since = None;
         // Media paused while its page shows has no player once the page is left.
         live.played = live.frames.values().any(|media| media.content);
-        Some((std::mem::take(&mut live.frozen), live.browser.host()))
+        Some((std::mem::take(&mut live.frozen), live.browser))
     });
     UNLOADED.with_borrow_mut(|unloaded| unloaded.remove(&tab));
-    if let Some((true, host)) = frozen {
-        set_frozen(host.as_ref(), false);
+    if let Some((true, page)) = frozen {
+        set_frozen(page, false);
     }
     show_page(tab, true);
 }
@@ -488,15 +461,15 @@ fn send_page_state() {
     let opening = win().shown.get().is_some_and(|tab| !has_easel_view(tab));
     let loading = browser
         .as_ref()
-        .map_or(opening, |browser| browser.is_loading() == 1);
+        .map_or(opening, |browser| browser.is_loading());
     update_page(|page| {
         page.loading = loading;
         page.can_go_back = browser
             .as_ref()
-            .is_some_and(|browser| browser.can_go_back() == 1);
+            .is_some_and(|browser| browser.can_go_back());
         page.can_go_forward = browser
             .as_ref()
-            .is_some_and(|browser| browser.can_go_forward() == 1);
+            .is_some_and(|browser| browser.can_go_forward());
     });
 }
 
@@ -587,9 +560,7 @@ pub(super) fn close_page(tab: NodeId) {
     if win().shown.get() == Some(tab) {
         win().shown.set(None);
     }
-    if let Some(host) = live.browser.host() {
-        host.close_browser(1);
-    }
+    live.browser.close(true);
 }
 
 /// Keeps a closed tab's page hidden, muted and frozen rather than closing it, like a tab
@@ -614,18 +585,16 @@ fn keep_closed_page(tab: NodeId) {
     if win().shown.get() == Some(tab) {
         win().shown.set(None);
     }
-    if let Some(host) = live.browser.host() {
-        host.was_hidden(1);
-        host.set_audio_muted(1);
-        // Its Picture in Picture window closes with it, as it would with a page closing.
-        let expression = "self.documentPictureInPicture?.window?.close(); \
-            document.pictureInPictureElement && document.exitPictureInPicture()";
-        let params = json!({ "expression": expression });
-        let message =
-            json!({ "id": unanswered_id(), "method": "Runtime.evaluate", "params": params });
-        host.send_dev_tools_message(Some(message.to_string().as_bytes()));
-        set_frozen(Some(&host), true);
-    }
+    let page = live.browser;
+    page.set_hidden(true);
+    page.set_muted(true);
+    // Its Picture in Picture window closes with it, as it would with a page closing.
+    let expression = "self.documentPictureInPicture?.window?.close(); \
+        document.pictureInPictureElement && document.exitPictureInPicture()";
+    let params = json!({ "expression": expression });
+    let message = json!({ "id": unanswered_id(), "method": "Runtime.evaluate", "params": params });
+    page.send_devtools(&message.to_string());
+    set_frozen(page, true);
     live.frozen = true;
     CLOSED_PAGES.with_borrow_mut(|closed| closed.insert(tab, (live, now())));
 }
@@ -671,9 +640,7 @@ pub(super) fn expire_closed_pages(all: bool) {
 
 /// Closes a page that is no tab's: its container then goes (BrowserLifeSpan's do_close).
 fn close_live(live: &Live) {
-    if let Some(host) = live.browser.host() {
-        host.close_browser(1);
-    }
+    live.browser.close(true);
 }
 
 /// A tab's page closed by itself, with window.close(): the tab closes too, once the page has left.
@@ -682,46 +649,18 @@ pub(super) fn page_closed_itself(tab: NodeId) {
     if win().shown.get() == Some(tab) {
         win().shown.set(None);
     }
-    post_task(ThreadId::UI, Some(&mut CloseTab::new(tab)));
+    engine::post(move || close_tab(Some(tab)));
 }
 
-wrap_task! {
-    struct CloseTab {
-        tab: NodeId,
-    }
-
-    impl Task {
-        fn execute(&self) {
-            close_tab(Some(self.tab));
-        }
-    }
+/// Takes a closing page's view out of the interface with its container, which destroys
+/// its browser.
+pub(super) fn remove_container(view: usize) {
+    #[cfg(target_os = "macos")]
+    crate::native::page_closed(view as *mut std::ffi::c_void);
 }
 
-wrap_task! {
-    pub(super) struct RemoveContainer {
-        view: usize,
-    }
-
-    impl Task {
-        /// Takes a closing page's view out of the interface with its container, which destroys
-        /// its browser.
-        fn execute(&self) {
-            #[cfg(target_os = "macos")]
-            crate::native::page_closed(self.view as *mut std::ffi::c_void);
-        }
-    }
-}
-
-wrap_task! {
-    pub(super) struct RemovePeek {
-        window: u32,
-    }
-
-    impl Task {
-        /// Takes Peek's closing page's view out of its card, which destroys its browser.
-        fn execute(&self) {
-            #[cfg(target_os = "macos")]
-            crate::native::peek_closed(self.window);
-        }
-    }
+/// Takes Peek's closing page's view out of its card, which destroys its browser.
+pub(super) fn remove_peek(window: u32) {
+    #[cfg(target_os = "macos")]
+    crate::native::peek_closed(window);
 }

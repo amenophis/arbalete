@@ -86,26 +86,10 @@ pub(super) fn switch_tab(forward: bool) {
     });
     let count = rows.len();
     let detail = json!({ "tabs": rows, "picked": index });
-    dispatch(&win().overlay_view, "arbalete:switch", &detail.to_string());
+    send_surface("overlay", "arbalete:switch", &detail.to_string());
     win().switch.set(Some((tabs, index)));
     if opening {
-        post_delayed_task(
-            ThreadId::UI,
-            Some(&mut ShowSwitcher::new(count)),
-            SWITCHER_DELAY_MS,
-        );
-    }
-}
-
-wrap_task! {
-    struct ShowSwitcher {
-        count: usize,
-    }
-
-    impl Task {
-        fn execute(&self) {
-            show_switcher(self.count);
-        }
+        engine::post_delayed(SWITCHER_DELAY_MS, move || show_switcher(count));
     }
 }
 
@@ -192,7 +176,7 @@ fn open_overlay(visible: bool, tab: Option<(String, Option<String>)>) {
         let search = json!({ "name": engine.name(), "url": engine.url() });
         let empty = url.is_none();
         let detail = json!({ "url": url.as_deref().map(shown_url), "favicon": favicon.flatten(), "search": search });
-        dispatch(&win().overlay_view, "arbalete:show", &detail.to_string());
+        send_surface("overlay", "arbalete:show", &detail.to_string());
         // Like Arc's, an empty bar offers the sites visited most.
         if empty {
             search_overlay("", "overlay");
@@ -358,7 +342,7 @@ pub(super) fn search_overlay(text: &str, surface: &'static str) {
 }
 
 /// Asks the displayed Space's profile's search engine for searches completing `text`, unless the
-/// profile asks for none: the Command Bar shows them once they come (SuggestionsClient). An
+/// profile asks for none: the Command Bar shows them once they come. An
 /// address typed is not sent, nor any cookie.
 fn suggest(profile: ProfileId, text: &str, surface: &'static str) {
     let typed = text.trim();
@@ -376,44 +360,23 @@ fn suggest(profile: ProfileId, text: &str, surface: &'static str) {
         send_surface(surface, "arbalete:suggestions", &detail.to_string());
         return;
     }
-    let Some(request) = request_create() else {
-        return;
-    };
     let url = format!("{base}{}", arbalete_core::search::encode(typed));
-    request.set_url(Some(&CefString::from(url.as_str())));
-    request.set_method(Some(&CefString::from("GET")));
-    let mut client = SuggestionsClient::new(text.to_string(), surface, std::rc::Rc::default());
-    let _ = urlrequest_create(Some(&mut request.clone()), Some(&mut client), None);
+    let text = text.to_string();
+    let fetch = engine::Fetch {
+        url: &url,
+        limit: SUGGESTIONS_SIZE,
+        ..Default::default()
+    };
+    engine::fetch(fetch, move |answer| {
+        let body = String::from_utf8_lossy(&answer.body);
+        let suggestions = arbalete_core::search::suggestions(&body);
+        let detail = json!({ "text": text, "suggestions": suggestions });
+        send_surface(surface, "arbalete:suggestions", &detail.to_string());
+    });
 }
 
 /// How much of a suggestions response is read, the rest ignored: they weigh less than 10 KB.
 const SUGGESTIONS_SIZE: usize = 64 * 1024;
-
-wrap_urlrequest_client! {
-    struct SuggestionsClient {
-        text: String,
-        surface: &'static str,
-        body: std::rc::Rc<RefCell<Vec<u8>>>,
-    }
-
-    impl UrlrequestClient {
-        fn on_download_data(&self, _request: Option<&mut Urlrequest>, data: *const u8, data_length: usize) {
-            if !data.is_null() {
-                // SAFETY: CEF hands the chunk received, `data_length` bytes long.
-                let chunk = unsafe { std::slice::from_raw_parts(data, data_length) };
-                let mut body = self.body.borrow_mut();
-                let room = SUGGESTIONS_SIZE.saturating_sub(body.len());
-                body.extend_from_slice(&chunk[..chunk.len().min(room)]);
-            }
-        }
-
-        fn on_request_complete(&self, _request: Option<&mut Urlrequest>) {
-            let body = String::from_utf8_lossy(&self.body.borrow()).into_owned();
-            let detail = json!({ "text": self.text, "suggestions": arbalete_core::search::suggestions(&body) });
-            send_surface(self.surface, "arbalete:suggestions", &detail.to_string());
-        }
-    }
-}
 
 /// Loads an address in the selected tab, or in a new one when none is selected.
 pub(super) fn navigate(url: &str) {

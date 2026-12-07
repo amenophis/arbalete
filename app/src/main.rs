@@ -1,5 +1,6 @@
 mod command;
 mod downloads;
+mod engine;
 mod extensions;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -14,62 +15,33 @@ mod strings;
 #[cfg(target_os = "macos")]
 mod swipe;
 
-use cef::*;
 use std::path::PathBuf;
 
 fn main() {
-    #[cfg(target_os = "macos")]
-    let _loader = {
-        let loader = library_loader::LibraryLoader::new(&std::env::current_exe().unwrap(), false);
-        assert!(loader.load());
-        loader
-    };
-    let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
+    let engine = engine::load();
     #[cfg(target_os = "macos")]
     mac::setup_application();
-
-    let args = args::Args::new();
-    if execute_process(Some(args.as_main_args()), None, std::ptr::null_mut()) >= 0 {
+    if engine.run_subprocess() {
         return;
     }
 
     let root = data_dir();
     #[cfg(target_os = "macos")]
     mac::ensure_keychain_access(&root);
-    // The global context, under `Default`, serves only the app's own UI: each profile's pages use
-    // their own context (app/src/shell/profiles.rs).
-    let settings = Settings {
-        root_cache_path: CefString::from(root.to_str().unwrap()),
-        cache_path: CefString::from(root.join("Default").to_str().unwrap()),
-        // The extensions' bridge runs in a page without a window (make_bridge in
-        // app/src/shell/chrome_pages.rs).
-        windowless_rendering_enabled: 1,
-        // Like Arc's, Chromium's own menus, pages and dialogs speak the system's language.
+    // Like Arc's, Chromium's own menus, pages and dialogs speak the system's language.
+    #[cfg(target_os = "macos")]
+    let locale = Some(mac::chromium_locale());
+    #[cfg(not(target_os = "macos"))]
+    let locale = None;
+    engine.run(&root, locale.as_deref(), || {
         #[cfg(target_os = "macos")]
-        locale: CefString::from(mac::chromium_locale().as_str()),
-        ..Default::default()
-    };
-    let mut app = shell::ArbaleteApp::new(root.clone());
-    assert_eq!(
-        initialize(
-            Some(args.as_main_args()),
-            Some(&settings),
-            Some(&mut app),
-            std::ptr::null_mut()
-        ),
-        1
-    );
-    #[cfg(target_os = "macos")]
-    mac::setup_menu();
-    #[cfg(target_os = "macos")]
-    mac::watch_events();
-    #[cfg(target_os = "macos")]
-    mac::watch_low_power();
-    #[cfg(target_os = "macos")]
-    mac::watch_dialogs();
-
-    run_message_loop();
-    shutdown();
+        {
+            mac::setup_menu();
+            mac::watch_events();
+            mac::watch_low_power();
+            mac::watch_dialogs();
+        }
+    });
 }
 
 /// Where Arbalete keeps its data, resolved because CEF compares paths after resolving symlinks.
