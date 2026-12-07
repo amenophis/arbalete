@@ -478,3 +478,75 @@ beyond keeping one sidebar per window, which the spike already did.
 - The Developer ID stays deferred: it is no longer a risk to the move (section 6).
 - Removing Google's UI is a few prefs and at most a few patches, not a porting task of its own (section 4).
 - The background services that talk to Google are a new item for the port.
+
+## 9. The engine boundary (step 3)
+
+Step 3 puts every call `app/src` makes to CEF behind one interface, while the app still ships on CEF. This
+section is the interface's shape, as built.
+
+### What uses CEF today
+
+Measured on `main` at f874270:
+
+- **Handlers**: 59 CEF objects the app implements (`wrap_*!`), besides 37 tasks. Nine clients, one per kind of
+  page: tabs (Little Arbalete, its popups, Peek and Easels use it too), the developer tools, Picture in Picture,
+  extension popups, the extensions' bridge, the password import page, Chromium's pages' windows, the
+  permission window and the windows Chromium opens by itself. Under them: life span (5), display (5), load (5),
+  render (2), keyboard, focus, request, download, context menu, find and permission handlers, 9 DevTools
+  observers, the request context handler, a cookie visitor, setter and flush, 2 URL request clients, PDF
+  printing, an image download, a navigation entry visitor, 4 Views delegates, the app and the browser process
+  handler.
+- **Calls**: about 50 methods of `Browser`, `BrowserHost` and `Frame` (`send_dev_tools_message` 29 times,
+  `close_browser`, `main_frame`, `was_hidden`, `find`…), 7 places that create a browser, the profiles'
+  `RequestContext` (content settings, cookies, color scheme), `CefString` (160 uses), `Rect` and `Size` (126),
+  `post_task` and `ThreadId` (39).
+- **Spread**: `shell.rs` imports `cef::*` and every `shell/` module imports `super::*`, so CEF's types reach
+  38 files; 136 functions take a `Browser` or a `Frame`.
+
+### The shape
+
+1. **One module, `app/src/engine/`, is the only code that names `cef`** (CEF's helper process,
+   `app/src/engine/helper.rs`, is part of it). No trait: the //chrome engine of step 4 is a second module with the
+   same functions, chosen by a build switch (CONTRIBUTING, rule 2). Once `shell` stops importing `cef::*`, the
+   compiler finds every leak.
+2. **Handles, not CEF objects.** A page is `engine::Page`, a `Copy` id: CEF's browser identifier today, the
+   tab's `WebContents` id on //chrome. A profile is core's `ProfileId`, and its web data an opaque `engine::Context`. A request
+   answered later (a site's permission, a sign-in, a download) is an engine value the app keeps and answers
+   (`PromptRequest`, `Auth`, `DownloadControl`). The engine keeps the CEF browsers in a map by id. Ids, strings, numbers and rectangles cross a C interface as they are, which the
+   //chrome layer needs (section 2: it loads the Rust app as a dynamic library).
+3. **The app calls the engine** through `Page`'s methods (load, reload, back and forward, stop, focus, hide and
+   show, mute, zoom, find, run a script, a DevTools message and its answers, print to PDF, download, its
+   history, close, its native view) and the module's functions: create a page, the profiles (create, content
+   settings, cookies, color scheme), fetch a URL (GitHub search, search suggestions), post a closure now or
+   after a delay (the 37 task types become closures), and start, run and quit.
+4. **The engine calls the app**: every CEF handler moves into the engine and becomes a translation. CEF's
+   arguments become plain types, and the handler's body, unchanged, becomes a function of `shell` that the
+   engine calls (`title_changed(page, title)`, `before_popup(opener, request) -> Popup`…). Answers
+   are return values: whether a key or a navigation is taken, where a popup opens, a download's path, the
+   context menu's items. A page's kind (`PageKind`), given when it is created, picks the handlers it gets: the same clients
+   as today, so where the app installs no handler CEF's default stays, and behavior does not change.
+5. **What goes with CEF**: the Views windows for Chromium's pages and the permission prompts
+   (`ChromeWindow`), the page drawn nowhere the extensions' DevTools sessions run in, and the patched CEF's
+   silent Web Store install are the CEF engine's own way to give what //chrome has natively: they live in the
+   engine. The extensions' shim (`extensions.rs` and `extension-shim.js`) stays in the app for now: it only
+   talks DevTools messages through `Page`, and goes once //chrome hosts the extensions itself. The empty CEF `Panel`s that mark where the native panels show become a plain
+   marker. `Rect` and `Size` become the engine's own.
+
+### The order
+
+Each commit keeps the app's behavior and passes `mise run check`:
+
+1. Our own `Rect` and `Size`; the native panels' places without CEF `Panel`s.
+2. `engine::post` and `post_delayed` take closures (the 37 tasks).
+3. Startup, the message loop and the helper process behind the engine.
+4. Profiles: request contexts, content settings, cookies, color scheme.
+5. `Page` replaces `Browser` in the app's state and calls.
+6. The tab pages' handlers, a group per commit: life span and popups; display and load; keyboard, focus, find
+   and the context menu; requests, sign-in and downloads; permissions and media access.
+7. The other pages' clients: developer tools, Picture in Picture, extension popups, password import.
+8. DevTools messages and their observers.
+9. The extensions' shim and bridge, Chromium's pages' and the permission windows.
+10. URL requests, PDF printing, image downloads; then `shell` no longer imports `cef`.
+
+Then a test copy, hidden on a scratch data directory, checks tabs, popups, Peek, downloads, find, the developer
+tools and the extensions' popups before the pull request.
