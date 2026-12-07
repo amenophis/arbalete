@@ -1,0 +1,297 @@
+# 0020 — Building on Chromium directly instead of CEF
+
+- Status: proposed (a study; nothing changes until the spike below says go)
+- Date: 2026-12-07
+
+## Context
+
+Arbalete wants to follow every Chrome stable release, odd milestones included, within days. On CEF it cannot:
+
+- Chrome ships a milestone every two weeks since M153 (stable 2026-09-08), announced on
+  [2026-03-03](https://developer.chrome.com/blog/chrome-two-week-release). Extended stable still moves every
+  eight weeks (152, 156, 160, 164: [Chrome](https://developer.chrome.com/blog/chrome-two-week-start),
+  [Edge's schedule](https://learn.microsoft.com/DeployEdge/microsoft-edge-release-schedule)).
+- CEF follows even milestones only since M152 ([chromiumembedded/cef#4114](https://github.com/chromiumembedded/cef/issues/4114)).
+  There is no CEF 157 or 159, so Arbalete is a milestone behind Chrome half the time. A non-extended CEF
+  milestone such as 158 also stops getting fixes once 159 ships.
+- Electron is worse: it ships a major every eight weeks, on the extended milestones only (E45 = M156, E46 = M160:
+  [releases.electronjs.org/schedule](https://releases.electronjs.org/schedule)).
+
+A first study (2026-12-07) concluded that we should stay on CEF and follow CEF's builds rather than the `cef` crate. It put a
+fork at "many months" of work with 4–8 h builds. This ADR looks at the fork in depth: how other browsers do
+it, how Arbalete would plug into Chromium, what it costs to build and keep up, and a spike that would prove
+or kill the idea in a week.
+
+Two numbers frame it. Arbalete's whole app, about 25,000 lines of Rust in `app/src` (14,000 more in
+`crates/arbalete-core`) and 24,000 lines of Swift in `app/macos`, was written in about six weeks
+(decision 0001 is dated 2026-10-23). And since 2026-11-06 we already build a Chromium-sized product from source
+on the maintainer's Mac: CEF with codecs, in the private `amenophis/cef-builds`.
+
+## 1. How others do it
+
+| Browser | How it changes Chromium | Size of the change | First release on each milestone vs Chrome stable | Team |
+|---|---|---|---|---|
+| **Brave** | `src/brave` code and subclasses of //chrome, `chromium_src/` overrides, `patches/*.patch`, regex rewrites ("Plaster") | 1,584 patches (46,727 lines), 1,982 `chromium_src` files, 1,205 rewrites | **−6 to +1 days**, every milestone (151–159) | one engineer on the upgrades, 2–4 helpers |
+| **Edge** | internal fork, heavy upstreaming (3,000+ commits upstream by 2020) | not public | ~+2 days, every milestone since Edge 152 | large, not public |
+| **Arc** (behaviour only) | Swift app on a Chromium fork and an in-house layer, "ADK" | not public | ~+2 days, every milestone (156 on 10-22) | company of ~100; shuts down 2026-12-22 |
+| **ungoogled-chromium** | `patches/series` over a Chromium tarball | 110 patches, 24,352 lines | **+1 to +5 days** (Linux, 151–158) | 3–5 regular contributors |
+| ungoogled-chromium-**macos** | the above + 24 patches, built on GitHub Actions | 134 patches | +5 to +13 days, **skipped 151 and 153**, no 158 build after 20 days | 1–2 people |
+| **Helium** | patch series on ungoogled-chromium | 429 patches, 85,739 lines | ~+1 day (151–158), macOS included | 2 maintainers |
+| **Thorium** | 249 whole files copied over the tree, ~165 patches | | **every other milestone**, ~+2 days (150, 151, 152, 154, 156, 158) | 1 person |
+| **Opera** | internal | not public | every other milestone, ~3 weeks late (155, 157) | large |
+| **Vivaldi** | C++ back end + its own React UI over Chromium | not public | **extended milestones only**: 8.3 on 156 while Chrome is on 159 | ~50 (estimate) |
+| Cromite / Supermium | patch series | | 5 and 9 milestones behind | 1 person each |
+| *CEF (today)* | *CEF's own layer and patches, our 10 patches on top* | *10 patches, 664 changed lines* | *even milestones only, ~+0–3 days after stable* | |
+
+Sources: brave-core counted at commit `cec07fe` (2026-12-07, Chromium 159.0.8154.59);
+[brave-core docs/patching_and_chromium_src.md](https://github.com/brave/brave-core/blob/master/docs/patching_and_chromium_src.md),
+[docs/chromium_version_upgrade.md](https://github.com/brave/brave-core/blob/master/docs/chromium_version_upgrade.md),
+[docs/plaster.md](https://github.com/brave/brave-core/blob/master/docs/plaster.md),
+[brave-browser releases](https://github.com/brave/brave-browser/releases),
+[Brave release schedule](https://github.com/brave/brave-browser/wiki/Brave-Release-Schedule);
+[ungoogled-chromium](https://github.com/ungoogled-software/ungoogled-chromium),
+[ungoogled-chromium-macos](https://github.com/ungoogled-software/ungoogled-chromium-macos),
+[Helium](https://github.com/imputnet/helium), [Thorium](https://github.com/Alex313031/thorium),
+[Vivaldi](https://vivaldi.com/blog/desktop/), [Edge](https://blogs.windows.com/msedgedev/2026/06/11/faster-updates-enterprise-friendly-schedule-the-new-microsoft-edge-release-cycle/),
+[The Register on Arc and ADK](https://www.theregister.com/a/5305114). The Arc, Opera and Vivaldi team sizes and
+the Arc and Opera dates come from third-party aggregators, so treat them as estimates.
+
+What they teach:
+
+- **Brave's mechanism is the reference.** Its own doc ranks the options from best to worst:
+  1. New code in `src/brave`, subclassing //chrome classes where a factory allows it.
+  2. A `chromium_src/` override. Brave's directory comes first on the include path, so
+     `#include "chrome/browser/profiles/profile.h"` finds Brave's file. That file renames an upstream symbol
+     with `#define`, includes the original and wraps it. A `.cc` override is compiled in place of the original.
+  3. A patch, kept as small as possible because patches conflict.
+- **Brave's upgrade is a pipeline, not an event.** Each milestone gets a pull request opened against dev or canary
+  about five weeks before Chrome stable and merged two to three weeks before it. Since the two-week cycle
+  there are two or three open at once. The 158 → 159 PR (brave/brave-core#41074) was open 21 days with 248
+  commits touching 1,622 files, 184 of the commits by one engineer. Brave then ships during Chrome's early-stable
+  window, so it usually releases *before* Chrome's full stable.
+- **Small teams keep up when the patch set is small and the rebase starts early.** ungoogled-chromium (110
+  patches) and Helium release a day or two after stable on every milestone. Teams that rebase only once
+  stable is out, or that build on hosted CI, slip and skip milestones: ungoogled-chromium-macos, Thorium,
+  Cromite.
+- **Nobody replaces the browser layer.** Brave, Edge, Opera, Thorium and ungoogled keep //chrome and its UI and
+  change it. Vivaldi and Arc keep //chrome too and draw their own interface over it. No one runs a
+  content-only embedder; that is what CEF and Electron are.
+
+## 2. Architecture for Arbalete
+
+### Three ways to plug in
+
+| | What it is | Extensions | Work | Verdict |
+|---|---|---|---|---|
+| **A. A content-shell-style embedder** on `//content` | Our own browser layer, like CEF Alloy or Electron | We would rebuild what CEF Alloy lacks: no gain | Rewriting CEF | **Rejected** |
+| **B. Keep //chrome, replace `BrowserWindow`** with our own window class, no Views | //chrome's `Browser` and `TabStripModel`, our Cocoa window | Native | `BrowserWindow` has 71 pure virtual methods plus 31 in `BrowserWindowInterface` (main, Chromium 161), and **~478 files in `chrome/browser` call `BrowserView::GetBrowserViewForBrowser`**: bubbles, prompts, popups, find bar and downloads assume Views | **Too big a surface** for one person |
+| **C. Keep //chrome and its Views `BrowserView`, remove its tab strip and toolbar, and put our native shell inside its window** | Chrome's window and page area, our SwiftUI/AppKit sidebar, bars and overlays as `NSView`s beside and above them | Native, including action popups and the permission and install prompts, which anchor to `BrowserView` | A handful of patches and an `arbalete/` directory, the way Brave works | **Proposed for the spike** |
+
+Option C turns decision 0002 around: today the Swift window owns the page containers and CEF draws a page into
+each. With C, Chrome's `NSWindow` (Views' `NativeWidgetMac`) owns the page area, and the native shell attaches
+to it. Each tab's page is still an `NSView` (`WebContents::GetNativeView`), so overlays such as the Command Bar
+and Peek stay native views above it. If the spike shows that Chrome's window cannot host the sidebar cleanly,
+the fallback is B limited to one window class. Its cost is the 478 files above.
+
+### Where Rust and Swift go
+
+- `crates/arbalete-core` (the model, persistence, imports, Boosts, Easels) does not change. It is built by Cargo as
+  a static library and linked into the Chromium build as a prebuilt target. Chromium's GN builds Rust and
+  supports `cxx`, but its own Rust needs every crate vendored through its tooling, which is not worth it for us.
+- `app/macos` (SwiftUI/AppKit) is built by `swiftc` as a framework that Chrome's framework loads. The UI keeps
+  its JSON state and commands (decision 0003).
+- `app/src` (Rust driving CEF) is the part that moves. It uses about 45 CEF handler and callback types (load,
+  life span, display, download, permission, context menu, find, request, cookies, print, render) and
+  29 calls into the DevTools protocol. On //chrome these become a small C++ layer in `src/arbalete/`:
+  - observers on `TabStripModel`, `WebContentsObserver`, `DownloadManager`;
+  - factory hooks: Chrome lets the UI layer provide `PermissionPrompt::Create` and the desktop media picker
+    factory;
+  - a narrow C interface that the Rust app calls, the way it calls CEF today.
+
+  The DevTools-protocol code ports almost as is: `content::DevToolsAgentHost` with a trusted client speaks
+  the same protocol as CEF's `send_dev_tools_message`.
+
+### How each feature maps
+
+| Feature | Today on CEF | On //chrome |
+|---|---|---|
+| Tabs, Spaces, pinned tabs, folders | Rust model; CEF browsers created and closed by the app | Rust model stays. Live tabs are `WebContents` in the window's `TabStripModel`; unloaded tabs become Chrome's discarded tabs (decision 0004), so extensions see them. |
+| Split View | native containers (0002) | Chrome's own split tabs in the `TabStripModel`, or our containers holding two `WebContents` views |
+| Sidebar, Command Bar, Peek, Little Arbalete | SwiftUI windows and views | the same, inside Chrome's window. Little Arbalete becomes a `Browser` of type popup. |
+| Boosts (0010) | CSS and JS through `Page.addScriptToEvaluateOnNewDocument` and isolated worlds | unchanged through `DevToolsAgentHost`. Later, Chrome's user-script machinery. |
+| Easels (0009) | `Page.captureScreenshot`, a page cut to a capture | unchanged |
+| Extensions (0001, 0008, 0011, 0018) | Alloy, a shim for `tabs`/`windows`, `extensions-over-devtools.patch`, `silent-webstore-install.patch`, a Chrome-style window for permission prompts | **Native**: `chrome.tabs`/`windows` read the real tab strip, action popups and prompts are Chrome's, and Web Store installs, native messaging and incognito work. `extension-shim.js`, the helper logic and three CEF patches go away. |
+| Media players, picture in picture (0014) | page APIs through DevTools, `alloy-document-picture-in-picture.patch` | DevTools code unchanged; PiP and Document PiP native; Chrome's media session service available |
+| Downloads | CEF download handler, `downloads-outlive-their-page.patch` | `DownloadManager` and Chrome's download core; our UI on `DownloadItem` observers; patch gone |
+| Permissions, screen sharing | CEF permission handler, `alloy-display-capture.patch` | Chrome's `PermissionRequestManager` with our prompt as `PermissionPrompt`; Chrome's desktop media picker factory; patch gone |
+| Password and cookie import (0012, 0015) | written through CEF's cookie manager and Chromium's password store; `keychain-name.patch` | the same stores, reached directly; the keychain name is a branding setting |
+| AppleScript (0017) | our dictionary, served from Swift | unchanged; Chrome's own AppleScript support is excluded |
+| DevTools | CEF's DevTools browser in our container | Chrome's `DevToolsWindow`, docked natively |
+| Chromium pages, print preview (0019) | `alloy-webui.patch`; printing through a PDF | native WebUI pages and Chrome's print preview |
+| Branding, user agent | `user-agent-brand.patch` | `BRANDING` file and brand list (patches like Brave's) |
+| Codecs, Widevine | `proprietary_codecs=true ffmpeg_branding=Chrome`; no Widevine | the same flags and the same licensing question (below) |
+
+### What we gain
+
+- Real Chrome extensions, with no compatibility layer. That is the requirement behind decision 0001, met without the
+  shim, the helper logic, three CEF patches or the window kept for permission prompts.
+- Every milestone, odd ones included, and same-week security fixes on any milestone.
+- Chrome features for free: print preview, WebUI pages, PiP, translate (subject to Google's keys), Chrome's
+  split tabs and tab discarding.
+- //chrome runs on Linux and Windows too (decision 0003's later platforms).
+- We no longer depend on CEF's maintainers, on the `cef` crate's bindings or on Alloy's gaps.
+
+### What we lose
+
+- **A stable API.** CEF's C API is versioned and frozen per branch. //chrome's internals change every two
+  weeks, and every one of our hooks into them is ours to keep compiling.
+- **A cheap development setup.** Today a contributor downloads CEF and runs `cargo build`. With a fork, the
+  engine and our C++ layer form a prebuilt framework that we publish per milestone, as cef-builds does now. Changing the C++ layer needs a
+  full checkout (~100 GB).
+- **The port itself.** It means rewriting the CEF-driving half of `app/src`, adapting the window and container code
+  in `app/macos` (`MainWindow.swift`, `Panes.swift`), and removing Chrome's Google-specific UI (sign-in, sync promos,
+  New Tab page). Removing that UI is most of ungoogled-chromium's 110 patches.
+- **Simplicity.** Chrome's UI assumptions sit under ours, and fighting them is the risk that grows with time.
+
+## 3. Build and release infrastructure
+
+### Measured and cited
+
+| | Number | Source |
+|---|---|---|
+| Maintainer's Mac | Apple M5, 10 cores, 32 GB RAM, 489 GB free of 926 GB | measured 2026-12-07 |
+| **Official CEF build on that Mac** (`is_official_build=true proprietary_codecs=true symbol_level=0`, arm64, sync of a point release included) | **2 h 40** | cef-builds run of 2026-12-04, CEF 156.0.31 |
+| Rebuild after a patch change, same checkout | 8–32 min | cef-builds runs 2026-11-13 to 12-04 |
+| cef-builds work directory | 35 GB readable, ~100 GB with the Chromium checkout | `du`, memory notes |
+| Full `chrome` build, other Apple Silicon (2023) | 1 h 06 (M2 Ultra) to 1 h 30 (M2 Max), non-official | [Medium posts](https://medium.com/@solomonkinard/chromium-compile-time-on-m2-max-291cb154000a) (snippets only) |
+| Vivaldi's Mac builders after ccache broke with M142 | "90+ minutes", local Siso at least twice as slow as ccache | [chromium-dev](https://groups.google.com/a/chromium.org/g/chromium-dev/c/lu56ZTI8Kng) |
+| Disk, RAM | ≥100 GB free, >16 GB RAM recommended; a checkout without history is far smaller than one with it | [Linux build instructions](https://chromium.googlesource.com/chromium/src/+/HEAD/docs/linux/build_instructions.md); Mac page gives none |
+
+A CEF build compiles most of //chrome/browser already, since Alloy reuses Chrome's components. The `chrome` target is
+therefore of the same order: about **2.5–3.5 h for an official build on the M5**, and well under an hour for a
+non-official build of a change to our layer. That is an estimate from our own measurement, not a measurement of
+`chrome`. The first study's 4–8 h was pessimistic for this Mac.
+
+### Where to build
+
+- **The maintainer's Mac** can do it, and already does for CEF. A two-week cycle means building the
+  next milestone's beta while shipping the current stable: two checkouts, ~200 GB, which fits. Each major
+  takes one or two full builds (2.5–3.5 h each). Chrome's weekly security respins take another full build each,
+  as a point release moves files everywhere. That is roughly 6–10 h of build time a week, during which the Mac is busy.
+- **GitHub-hosted runners** cannot: 14 GB of SSD, 6 h per job
+  ([runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners),
+  [limits](https://docs.github.com/en/actions/reference/limits)). ungoogled-chromium-macos gets around this
+  by chaining 20 jobs of 5 h that hand the build on as artifacts, and it is the slowest of the forks above.
+- **Paid Mac runners**: Depot's M2 runners (8 CPUs, 24 GB, 400 GB, $0.08/min,
+  [Depot](https://depot.dev/docs/github-actions/runner-types)) sponsor ungoogled-chromium-macos. At ~4 h a build and
+  ~6 builds a month that is ~$115/month (estimate). EC2 Mac (mac-m4.metal, $1.23/h) has a 24 h minimum per host
+  ([AWS](https://aws.amazon.com/ec2/instance-types/mac/faqs/)), about $30 per build day.
+- **Remote execution**: Chromium's public RBE does not do Mac builds, and reclient is gone in favour of Siso
+  ([mac build instructions](https://chromium.googlesource.com/chromium/src/+/main/docs/mac_build_instructions.md),
+  [Siso PSA](https://groups.google.com/a/chromium.org/g/chromium-packagers/c/QJUVEbOnB0Y)). Brave uses Siso
+  with EngFlow, cross-compiling its Mac builds on Linux workers (EngFlow claims 2 h → 15 min,
+  [case study](https://engflow.com/caseStudies/brave)). Electron runs its own RBE, for its maintainers only.
+  None of this is needed to start; it becomes worth pricing if the Mac turns out to be the bottleneck.
+
+### Signing, codecs, Widevine
+
+- **Signing**: Chrome's `chrome/installer/mac/signing` (`sign_chrome.py`) signs the app, the framework and the
+  Renderer, GPU and Alerts helpers with their entitlements, and can notarize. It refuses a self-signed identity
+  because of library validation ([README](https://chromium.googlesource.com/chromium/src/+/main/chrome/installer/mac/signing/README.md)).
+  Our self-signed releases (decision 0006) would need its entitlements adapted, or the Developer ID that is
+  already deferred.
+- **Codecs**: no change. We would use the same build flags as `cef-builds`, with the same open question to Via LA about
+  H.264 and AAC licensing (the first 100,000 units a year are royalty-free,
+  [Via LA](https://www.via-la.com/licensing-2/avc-h-264/avc-h-264-license-fees)). Decoding through
+  VideoToolbox instead of FFmpeg works for H.264 but not yet for AAC ([cef#3559](https://github.com/chromiumembedded/cef/issues/3559)).
+- **Widevine**: no change either. It needs an agreement with Google and VMP signing through castLabs' commercial
+  programme for a custom build ([castLabs EVS](https://github.com/castlabs/electron-releases/wiki/EVS)). A fork
+  neither helps nor hurts.
+
+## 4. Ongoing cost
+
+Our footprint, if the spike confirms option C, is an estimate:
+
+- an `arbalete/` directory of new C++ (the window integration, observers, prompt factories, the C interface to
+  Rust), compiled against perhaps 100–150 //chrome headers;
+- 30–60 patches: branding, removing Google UI, hiding the tab strip and toolbar, and hooks where no factory
+  exists. That is 2–4% of Brave's footprint and about half of ungoogled-chromium's.
+
+Per milestone, with AI agents doing the conflict resolution and compile fixes:
+
+| Step | Estimate |
+|---|---|
+| Rebase the patches onto the new branch (`git apply --3way`, a few conflicts) | 1–3 h |
+| Fix our layer for //chrome API changes | 2–6 h |
+| Builds: one or two full builds plus incremental ones (machine time) | 3–7 h |
+| Test the acceptance list (extensions, media, imports, AppleScript) | 2–3 h |
+| **Human time per milestone** | **~1–1.5 days** |
+
+At 26 milestones a year that is **~30–40 days a year, about 15% of one full-time maintainer**. On top of that come
+Chrome's weekly point releases: a rebuild each, a few minutes of human time when nothing conflicts. CEF today
+costs one rebase every four weeks against a frozen API, roughly a few hours per milestone. The fork costs about five
+times more each year. Brave spends roughly one dedicated engineer on a footprint 25–50 times ours. Scaled
+down, that is consistent with the estimate.
+
+Before any of that comes the one-time port: the spike (one week), then the CEF-driving half of `app/src` and the
+window code, then removing Google UI. Given that the whole app took about six weeks, this is **about two to three
+months** of focused work. That is shorter than the first study's "many months", but it is a feature freeze for that time.
+
+## 5. Migration path
+
+The engine cannot be swapped feature by feature: one process runs either CEF or //chrome. The migration can still be
+staged so that the CEF build keeps shipping until the new one matches it:
+
+1. **Spike** (one week, below). It decides go or no-go.
+2. **Engine boundary in the Rust app, still on CEF**: the calls `app/src` makes to CEF go behind one narrow
+   interface, the same one `src/arbalete/` will implement. The work happens only after a go, because on its own
+   it is abstraction without a purpose.
+3. **//chrome engine behind a build switch**, feature by feature from the table above, each one checked against the
+   same acceptance list. Extensions come first, since they are the reason for the move.
+4. **Switch the release** once the //chrome build passes the acceptance list. Then remove the CEF engine, the
+   extension shim, the `cef` crate and cef-builds' CEF patches.
+
+### The spike
+
+This needs the maintainer's yes first: about 150 GB of disk, a checkout of 1–3 h, and 2.5–3.5 h for the first build.
+
+| Day | Goal |
+|---|---|
+| 1 | Check out Chromium 159 stable without history, build `chrome` (non-official, `symbol_level=0`). Record time, disk and peak RAM. |
+| 2–3 | Create `src/arbalete/` and at most 10 patches. Hide the tab strip and toolbar. In Chrome's window, show a SwiftUI sidebar (a prebuilt Swift framework) listing the window's `TabStripModel` tabs; clicking one activates it, and a button opens a tab. Link `arbalete-core` as a static library and restore a session's tabs from it. |
+| 4 | Install uBlock Origin Lite, Bitwarden and 1Password from the Web Store. Open their action popups from a button in our sidebar. Check that `chrome.tabs.query` and `tabs.create` work with no shim, and that a Command Bar overlay shows above the page. |
+| 5 | Rebase the spike onto the next milestone (160 beta). Record the human hours and the build time. |
+
+**Go** if all of these hold:
+
+- days 2–4 work with **at most ~15 upstream files patched**;
+- the rebase to 160 takes **at most half a day of human time**, plus one full build;
+- an incremental rebuild after a change in `src/arbalete/` takes **under 5 minutes**;
+- a full build on the M5 takes **under 4 h**.
+
+**No-go** if any of these hold:
+
+- the sidebar or overlays need wide changes to Views' Mac internals (`NativeWidgetMac`, `BridgedContentView`);
+- extension popups or prompts only work with Chrome's toolbar visible;
+- the rebase takes more than a day.
+
+## 6. Verdict
+
+- **Lag behind Chrome stable**: on a fork with the rebase started at Chrome's beta, the realistic lag is **+2 to +7 days on every
+  milestone**, with security fixes within a day or two. On CEF it is +0–3 days on even milestones, and a milestone
+  behind half the time. The forks that kept this pace (ungoogled-chromium, Helium) rebase early and keep a small
+  patch set. Those that did not (ungoogled-chromium-macos, Thorium) skip milestones.
+- **Cost**: two to three months of porting, then about 15% of the maintainer's time and 6–10 h a week of the
+  Mac's build time, against a few hours a month on CEF.
+- **Gain**: real Chrome extensions and Chrome features with no compatibility layer, which was the need behind
+  decision 0001. Being on every milestone is a smaller gain than the extensions.
+- **Risks**:
+  - falling behind for good if the maintainer is away for a few weeks, since milestones do not wait;
+  - Chrome's UI assumptions fighting a distinctive interface;
+  - library validation forcing a Developer ID;
+  - the Mac becoming the bottleneck, with paid runners or remote execution as the way out.
+
+**Proposal**: keep CEF (decision 0001 holds) and run the one-week spike once the maintainer agrees to the disk and
+build time. Decide on its go and no-go criteria. If it says go, this ADR is rewritten as the decision with
+the migration above. If it says no-go, it is closed as rejected with the spike's numbers, and the CEF update
+policy from the first study stands.
