@@ -872,6 +872,12 @@ fn change_favicon(
     if shown.as_ref() == Some(missing) {
         set_favicon(tab, &url, None);
     }
+    // Once, like Chrome, though the page gives its icon again before it is cached: a second
+    // answer can come after the page passed a bot check like DataDome's and set its cookie
+    // back to the one that fails it, sending the page back to the check.
+    if !DOWNLOADING.with_borrow_mut(|downloading| downloading.insert((tab, missing.clone()))) {
+        return;
+    }
     let mut download = FaviconDownload::new(profile, tab, url, missing.clone());
     host.download_image(
         Some(&CefString::from(missing.as_str())),
@@ -884,6 +890,11 @@ fn change_favicon(
 
 /// The largest side of a cached icon, in pixels: twice the sidebar's 16 pt.
 const FAVICON_SIZE: u32 = 64;
+
+thread_local! {
+    /// The icons downloading, by tab.
+    static DOWNLOADING: RefCell<HashSet<(NodeId, String)>> = RefCell::default();
+}
 
 /// Changes a tab's icon unless the tab has gone or moved to another page since.
 fn set_favicon(tab: NodeId, url: &str, source: Option<String>) {
@@ -904,6 +915,7 @@ wrap_download_image_callback! {
 
     impl DownloadImageCallback {
         fn on_download_image_finished(&self, _image_url: Option<&CefString>, _http_status_code: i32, image: Option<&mut Image>) {
+            DOWNLOADING.with_borrow_mut(|downloading| downloading.remove(&(self.tab, self.source.clone())));
             let image = image.filter(|image| image.is_empty() == 0);
             // Its one representation holds every pixel downloaded, up to FAVICON_SIZE. CEF
             // refuses to encode without the size's out parameters.
