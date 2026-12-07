@@ -578,12 +578,6 @@ fn zap(on: bool) {
         stop_zap(&page);
     }
     if on && let Some(browser) = edited_page() {
-        send(&browser, "Runtime.enable", json!({}));
-        send(
-            &browser,
-            "Runtime.addBinding",
-            json!({ "name": ZAP_BINDING, "executionContextName": ZAP_WORLD_NAME }),
-        );
         ZAP_FRAMES.set(send(&browser, "Page.getFrameTree", json!({})));
         EDITOR.with_borrow_mut(|editor| {
             if let Some(editor) = editor.as_mut() {
@@ -608,8 +602,6 @@ fn stop_zap(page: &Browser) {
         "Runtime.removeBinding",
         json!({ "name": ZAP_BINDING }),
     );
-    // The Runtime domain stays enabled: the page tells through its own binding whether it plays
-    // sound (sound.rs).
 }
 
 thread_local! {
@@ -635,6 +627,12 @@ fn zap_message(browser: &Browser, message: &serde_json::Value) {
         && let Some(context) = message["result"]["executionContextId"].as_i64()
     {
         ZAP_CONTEXT.set(Some(context));
+        // To this world alone, as the Runtime domain stays disabled (sound::bind).
+        send(
+            browser,
+            "Runtime.addBinding",
+            json!({ "name": ZAP_BINDING, "executionContextId": context }),
+        );
         send(
             browser,
             "Runtime.evaluate",

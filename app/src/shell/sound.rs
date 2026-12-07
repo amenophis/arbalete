@@ -114,26 +114,37 @@ pub(super) fn sound_page_created(browser: &Browser) {
 /// apart and has a DevTools session of its own: a video embedded from another site, like
 /// YouTube's, plays there.
 fn watch(host: &BrowserHost, session: Option<&str>) {
-    // New documents get the binding only while the Runtime domain is enabled, and run the
-    // scripts added for them only while the Page domain is.
-    let binding = json!({ "name": BINDING, "executionContextName": WORLD });
+    // New documents run the scripts added for them only while the Page domain is enabled.
     let script = json!({ "source": WATCH_SOUND, "worldName": WORLD, "runImmediately": true });
     let hand = json!({ "source": HAND_DETACHED, "runImmediately": true });
     let attach = json!({ "autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true });
     for (method, params) in [
-        ("Runtime.enable", json!({})),
-        ("Runtime.addBinding", binding),
         ("Page.enable", json!({})),
         ("Page.addScriptToEvaluateOnNewDocument", script),
         ("Page.addScriptToEvaluateOnNewDocument", hand),
         ("Target.setAutoAttach", attach),
     ] {
-        let mut message = json!({ "id": unanswered_id(), "method": method, "params": params });
-        if let Some(session) = session {
-            message["sessionId"] = json!(session);
-        }
-        host.send_dev_tools_message(Some(message.to_string().as_bytes()));
+        send(host, session, method, params);
     }
+    bind(host, session);
+}
+
+/// Gives the watch's world in the frames' current documents its binding, which a new document
+/// gets only so (page_sound). The Runtime domain, which would give it to them, stays disabled:
+/// with it, the page's console calls read their arguments for DevTools, which bot checks like
+/// DataDome's look for, turning the page away as automated.
+fn bind(host: &BrowserHost, session: Option<&str>) {
+    let binding = json!({ "name": BINDING, "executionContextName": WORLD });
+    send(host, session, "Runtime.addBinding", binding);
+}
+
+/// Sends a page's DevTools session a message, or a session of one of its frames.
+fn send(host: &BrowserHost, session: Option<&str>, method: &str, params: serde_json::Value) {
+    let mut message = json!({ "id": unanswered_id(), "method": method, "params": params });
+    if let Some(session) = session {
+        message["sessionId"] = json!(session);
+    }
+    host.send_dev_tools_message(Some(message.to_string().as_bytes()));
 }
 
 /// Learns from a message of a page's DevTools session what one of its frames plays, or that
@@ -145,6 +156,14 @@ pub fn page_sound(browser: &Browser, message: &serde_json::Value) {
     let session = message["sessionId"].as_str().unwrap_or_default();
     let method = message["method"].as_str().unwrap_or_default();
     let params = &message["params"];
+    if method == "Page.frameNavigated"
+        && let Some(host) = browser.host()
+    {
+        bind(&host, Some(session).filter(|session| !session.is_empty()));
+        if session.is_empty() {
+            bind_session(&host);
+        }
+    }
     let told = match method {
         "Runtime.bindingCalled" if params["name"] == BINDING => {
             let Some(Said { frame, media }) = payload(params) else {

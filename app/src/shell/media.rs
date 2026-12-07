@@ -54,6 +54,7 @@ const KEEP_ACTIONS: &str = r#"(() => {
             hangup: "hangup" in actions,
         }));
     };
+    Object.defineProperty(session, "__arbaleteTell", { value: tell });
     const set = session.setActionHandler.bind(session);
     session.setActionHandler = (action, handler) => {
         set(action, handler);
@@ -88,14 +89,26 @@ const RUN_ACTION: &str = r#"((action) => {
 /// one.
 pub(super) fn media_page_created(browser: &Browser) {
     let Some(host) = browser.host() else { return };
-    // New documents get the binding only while the Runtime domain is enabled, and run the
-    // scripts added for them only while the Page domain is.
+    // New documents run the scripts added for them only while the Page domain is enabled.
     let script = json!({ "source": KEEP_ACTIONS, "runImmediately": true });
     for (method, params) in [
-        ("Runtime.enable", json!({})),
-        ("Runtime.addBinding", json!({ "name": SESSION_BINDING })),
         ("Page.enable", json!({})),
         ("Page.addScriptToEvaluateOnNewDocument", script),
+    ] {
+        let message = json!({ "id": unanswered_id(), "method": method, "params": params });
+        host.send_dev_tools_message(Some(message.to_string().as_bytes()));
+    }
+    bind_session(&host);
+}
+
+/// Gives the page's current documents the binding through which they tell their Media Session's
+/// actions, which a new document gets only so (page_sound), as the Runtime domain stays
+/// disabled (sound::bind). It tells them again then: it may have set them before.
+pub(super) fn bind_session(host: &BrowserHost) {
+    let tell = json!({ "expression": "navigator.mediaSession?.__arbaleteTell?.()" });
+    for (method, params) in [
+        ("Runtime.addBinding", json!({ "name": SESSION_BINDING })),
+        ("Runtime.evaluate", tell),
     ] {
         let message = json!({ "id": unanswered_id(), "method": method, "params": params });
         host.send_dev_tools_message(Some(message.to_string().as_bytes()));
