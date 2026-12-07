@@ -1,7 +1,7 @@
 # 0020 — Building on Chromium directly instead of CEF
 
-- Status: proposed (a study). The spike below ran on 2026-12-07 and says go; moving off CEF is still the
-  maintainer's call
+- Status: accepted. Arbalete moves from CEF to Chromium itself, by the migration in section 5. Decision
+  0001 stays in force until the release switches (step 5).
 - Date: 2026-12-07
 
 ## Context
@@ -97,8 +97,9 @@ the fallback is B limited to one window class. Its cost is the 478 files above.
 ### Where Rust and Swift go
 
 - `crates/arbalete-core` (the model, persistence, imports, Boosts, Easels) does not change. It is built by Cargo as
-  a static library and linked into the Chromium build as a prebuilt target. Chromium's GN builds Rust and
-  supports `cxx`, but its own Rust needs every crate vendored through its tooling, which is not worth it for us.
+  a dynamic library that the C++ layer loads. Chromium links its own Rust standard library, so a static library
+  of ours would bring a second one (found by the spike). Chromium's GN builds Rust and supports `cxx`, but its
+  own Rust needs every crate vendored through its tooling, which is not worth it for us.
 - `app/macos` (SwiftUI/AppKit) is built by `swiftc` as a framework that Chrome's framework loads. The UI keeps
   its JSON state and commands (decision 0003).
 - `app/src` (Rust driving CEF) is the part that moves. It uses about 45 CEF handler and callback types (load,
@@ -238,18 +239,38 @@ Before any of that comes the one-time port: the spike (one week), then the CEF-d
 window code, then removing Google UI. Given that the whole app took about six weeks, this is **about two to three
 months** of focused work. That is shorter than the first study's "many months", but it is a feature freeze for that time.
 
+## Decision
+
+Arbalete is built on Chromium itself, keeping //chrome and its window (option C), with our sidebar, bars and
+overlays inside it. The spike (section 7) met every go criterion.
+
+- **Where the code lives**: the C++ layer (`arbalete/` in the spike) and the patches go in this repository,
+  under `engine/`. There is no public Chromium fork: the build fetches Chromium from upstream by release tag
+  and applies them.
+- **Where it builds**: on the maintainer's Mac, in a private build repository like `amenophis/cef-builds`.
+  It syncs one release tag at depth 1, a few dependencies at a time, with a gclient cache (section 7).
+- **Rust and Swift** are built by Cargo and `swiftc` as dynamic libraries that the C++ layer loads, as in the
+  spike, rather than linked into Chromium's build.
+- **The pace**: the next milestone's rebase starts at Chrome's beta, so each stable ships within days.
+
 ## 5. Migration path
 
 The engine cannot be swapped feature by feature: one process runs either CEF or //chrome. The migration can still be
 staged so that the CEF build keeps shipping until the new one matches it:
 
-1. **Spike** (one week, below). It decides go or no-go.
-2. **Engine boundary in the Rust app, still on CEF**: the calls `app/src` makes to CEF go behind one narrow
+1. **Spike** (one week, below). It decides go or no-go. Done: go.
+2. **The spike's gaps**, before the port starts, since any of them could change its plan:
+   - sign a `chrome` build with our self-signed identity (decision 0006). Chrome's signing script refuses one,
+     because of library validation. If no way around it holds, the Developer ID comes first;
+   - remove Chrome's Google UI (sign-in, sync, the Google New Tab page) and count the patches it takes;
+   - several windows, each with its sidebar;
+   - typing in the Command Bar: keyboard focus moving between our views and the page.
+3. **Engine boundary in the Rust app, still on CEF**: the calls `app/src` makes to CEF go behind one narrow
    interface, the same one `src/arbalete/` will implement. The work happens only after a go, because on its own
    it is abstraction without a purpose.
-3. **//chrome engine behind a build switch**, feature by feature from the table above, each one checked against the
+4. **//chrome engine behind a build switch**, feature by feature from the table above, each one checked against the
    same acceptance list. Extensions come first, since they are the reason for the move.
-4. **Switch the release** once the //chrome build passes the acceptance list. Then remove the CEF engine, the
+5. **Switch the release** once the //chrome build passes the acceptance list. Then remove the CEF engine, the
    extension shim, the `cef` crate and cef-builds' CEF patches.
 
 ### The spike
@@ -292,7 +313,7 @@ This needs the maintainer's yes first: about 150 GB of disk, a checkout of 1–3
   - library validation forcing a Developer ID;
   - the Mac becoming the bottleneck, with paid runners or remote execution as the way out.
 
-**Proposal**: keep CEF (decision 0001 holds) and run the one-week spike once the maintainer agrees to the disk and
+**Proposal** (before the spike): keep CEF (decision 0001 holds) and run the one-week spike once the maintainer agrees to the disk and
 build time. Decide on its go and no-go criteria. If it says go, this ADR is rewritten as the decision with
 the migration above. If it says no-go, it is closed as rejected with the spike's numbers, and the CEF update
 policy from the first study stands.
@@ -369,5 +390,4 @@ lower end.
 ### Verdict
 
 **Go.** Every go criterion holds and no no-go criterion was hit. The extension story, the main reason for the
-move, works natively. Whether to start the two-to-three-month port is still the maintainer's decision. Until
-then decision 0001 holds and Arbalete stays on CEF.
+move, works natively. The maintainer accepted the move on 2026-12-07 (see "Decision" above).
