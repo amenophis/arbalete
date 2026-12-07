@@ -265,6 +265,8 @@ staged so that the CEF build keeps shipping until the new one matches it:
    - remove Chrome's Google UI (sign-in, sync, the Google New Tab page) and count the patches it takes;
    - several windows, each with its sidebar;
    - typing in the Command Bar: keyboard focus moving between our views and the page.
+
+   Done on 2026-12-07 (section 8): all four hold with no new patch, and the Developer ID does not come first.
 3. **Engine boundary in the Rust app, still on CEF**: the calls `app/src` makes to CEF go behind one narrow
    interface, the same one `src/arbalete/` will implement. The work happens only after a go, because on its own
    it is abstraction without a purpose.
@@ -391,3 +393,88 @@ lower end.
 
 **Go.** Every go criterion holds and no no-go criterion was hit. The extension story, the main reason for the
 move, works natively. The maintainer accepted the move on 2026-12-07 (see "Decision" above).
+
+## 8. The spike's gaps (2026-12-07)
+
+Step 2 of the migration, on the spike's 160.0.8195.7 build. The code is on the same local branch,
+`spike/chromium-fork`. **All four gaps close with no new upstream patch**: the spike still patches 4 files,
+and our own layer grew by about 150 lines. Each copy ran hidden, on a scratch profile with the mock keychain,
+and `ARBALETE_SPIKE_SELFTEST` drove it: no click, no prompt.
+
+### Signing
+
+The app was signed with a self-signed identity of the same kind as "Arbalete Release" (decision 0006): every
+dylib, helper and executable first, then the framework, then the app. Three ways, measured:
+
+| How | Result |
+|---|---|
+| **As our releases today**: `codesign --force -s`, no hardened runtime, no entitlements | **Launches and renders.** Pages load, JavaScript and WebAssembly run in the renderer, the spike's Rust and Swift libraries load. |
+| Hardened runtime, Chrome's entitlements (`allow-jit` for the Renderer and GPU helpers) and `com.apple.security.cs.disable-library-validation` on every executable | **Launches and renders** as well. |
+| Chrome's own options (`runtime,library,kill,restrict`, as `sign_chrome.py` does), or the hardened runtime without `disable-library-validation` | **Does not start.** dyld refuses Chrome's own `libaperitif.dylib`: "different Team IDs", since a self-signed identity has none. `restrict` alone also forbids its `@executable_path` load in this non-official build. |
+
+- **The Developer ID does not come first.** Arbalete keeps signing as it does today, with a small script of its
+  own instead of `sign_chrome.py` (the spike's `signing/sign.sh`, under 60 lines). Signing takes about 2 s.
+- The designated requirement is the bundle identifier plus the certificate, as today, so macOS permissions and
+  the keychain item survive updates.
+- The hardened runtime only matters for notarization, which needs the Developer ID anyway. Chrome's script then
+  works as it is.
+- Not tested: the real keychain (Chrome's "Safe Storage" item, like CEF's today), an official build
+  (`is_official_build`), and Gatekeeper on a downloaded disk image, which behaves as today.
+
+### Google UI
+
+What Chrome still shows in the spike's window:
+
+- **The Google New Tab page**: the Google logo, a search box with voice and Lens, Gmail, Images, the apps grid,
+  "Customize Chromium".
+- **chrome://settings**: "You and Google" and "Google services".
+- **Google as the search engine**, so the page menu offers "Search Google for…" and Lens.
+
+Already gone, because Arbalete hides Chrome's toolbar and tab strip: the avatar and sign-in button, the app
+menu with its sync promos, the omnibox with Lens, AI Mode and Gemini, and the feature promos anchored to them.
+The "Google API keys are missing" bar never showed; ungoogled-chromium's GN args (`google_api_key=""` and the
+client ID and secret) turn it off with no patch.
+
+| What | How | Patches |
+|---|---|---|
+| Google New Tab page | `NewTabPageLocationOverride` pref, set from our layer: new tabs open our page (`about:blank` in the spike) | 0, measured |
+| Sign-in, sync, sign-in interception on Google sites | `SigninAllowed` pref set to false, from our layer | 0, measured |
+| "Search Google for…", Lens in the page menu | the default search engine, set through `TemplateURLService` from our layer | 0, not measured |
+| "You and Google" in settings | Arbalete has its own settings; keep `chrome://settings` out of reach, or patch the page | 0–1 |
+| Anything left in the macOS menu bar or in bubbles | found during the port | 0–2 |
+
+**Estimate: 0 to 3 patches**, against about 17 of ungoogled-chromium's 110 that touch Google's visible UI
+(judged by their names). Most of their work is elsewhere.
+
+One new item for the port: //chrome's background services that talk to Google (Safe Browsing, field trials,
+the component updater, optimization hints). CEF leaves most of them out. Which ones to keep is a privacy
+choice, not UI, and is not counted here.
+
+### Several windows
+
+The self-test opens a second window (`chrome::NewEmptyWindow`). It gets its own sidebar listing its own
+tabs, while the first keeps its own. The probe extension's popup, opened from the second window's sidebar,
+hangs in that window; `chrome.windows.getCurrent` and `chrome.tabs.query` return that window and its tabs, and
+`tabs.create` adds the tab there. The second window's Command Bar takes typing too. No change was needed
+beyond keeping one sidebar per window, which the spike already did.
+
+### Typing in the Command Bar
+
+- **Pitfall**: an overlay inside Views' content view never gets clicks. Over the page,
+  `BridgedContentView`'s `hitTest:` returns the content view itself. The Command Bar goes beside the content
+  view, like the sidebar.
+- Showing the bar focuses its SwiftUI field (`@FocusState`); typed text arrives in it. Return loads the text in
+  the active tab, and Escape (`onExitCommand`) closes the bar. Either way, focus goes back to the page through
+  `makeFirstResponder:` on the content view and `WebContents::Focus()`. The page's text field then received
+  every key typed after the bar closed (`abc`, then `d`), and the bar every key typed while open.
+- **Pitfall**: SwiftUI moves the focus on the next turn of the run loop. Keys sent in the same turn as the
+  shortcut that opens the bar went to the page. The real Command Bar should take the focus at once
+  (`makeFirstResponder:` on its field) so that fast typing after the shortcut is not lost.
+- The keys went through the window's `sendEvent:`, as AppKit delivers real ones, in a hidden copy. A real click
+  in the field and a real keyboard in the front window are left for the port's first manual check.
+
+### What changes in the plan
+
+- The Developer ID stays deferred: it is no longer a risk to the move (section 6).
+- Removing Google's UI is a few prefs and at most a few patches, not a porting task of its own (section 4).
+- The background services that talk to Google are a new item for the port.
