@@ -9,25 +9,34 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "arbalete/app.h"
 #include "base/apple/bundle_locations.h"
 #include "base/environment.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
+#include "base/scoped_observation.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
+#include "chrome/browser/extensions/extension_action_runner.h"
+#include "chrome/browser/extensions/extension_tab_util.h"
+#include "chrome/browser/extensions/extension_view_host.h"
+#include "chrome/browser/extensions/extension_view_host_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/extensions/extension_popup_types.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/extensions/extension_popup.h"
 #include "chrome/browser/ui/views/frame/tab_strip_region_view.h"
 #include "chrome/common/pref_names.h"
 #include "components/prefs/pref_service.h"
@@ -37,6 +46,12 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
+#include "extensions/browser/extension_action.h"
+#include "extensions/browser/extension_action_manager.h"
+#include "extensions/browser/extension_registry.h"
+#include "extensions/browser/extension_registry_observer.h"
+#include "extensions/common/extension.h"
+#include "ui/views/view_class_properties.h"
 #include "ui/views/view.h"
 #include "ui/views/view_observer.h"
 #include "ui/views/widget/widget.h"
@@ -54,6 +69,7 @@ struct App {
   decltype(&arbalete_engine_page_title_changed) page_title_changed;
   decltype(&arbalete_engine_page_url_changed) page_url_changed;
   decltype(&arbalete_engine_page_closed) page_closed;
+  decltype(&arbalete_engine_extension_actions) extension_actions;
 };
 
 // The app, loaded rather than linked, as Chromium links its own Rust standard library: from the
@@ -83,7 +99,8 @@ const App* GetApp() {
         !find(app->page_opened, "arbalete_engine_page_opened") ||
         !find(app->page_title_changed, "arbalete_engine_page_title_changed") ||
         !find(app->page_url_changed, "arbalete_engine_page_url_changed") ||
-        !find(app->page_closed, "arbalete_engine_page_closed")) {
+        !find(app->page_closed, "arbalete_engine_page_closed") ||
+        !find(app->extension_actions, "arbalete_engine_extension_actions")) {
       LOG(ERROR) << "Arbalete: " << path << " is not the app this Chromium takes";
       delete app;
       return nullptr;
@@ -139,8 +156,10 @@ std::map<BrowserWindowInterface*, std::unique_ptr<Window>>& Windows() {
   return *windows;
 }
 
-// A window the app drives: its sidebar's view, and its tabs' pages.
-class Window : public TabStripModelObserver, public views::ViewObserver {
+// A window the app drives: its sidebar's view, its tabs' pages and its extensions' actions.
+class Window : public TabStripModelObserver,
+               public views::ViewObserver,
+               public extensions::ExtensionRegistryObserver {
  public:
   explicit Window(BrowserView* browser_view)
       : browser_view_(browser_view),
@@ -158,6 +177,9 @@ class Window : public TabStripModelObserver, public views::ViewObserver {
     column_ = browser_view_->tab_strip_view();
     if (column_) {
       column_->AddObserver(this);
+      // What extension popups hang from: Views anchors bubbles only to views.
+      anchor_ = column_->AddChildView(std::make_unique<views::View>());
+      anchor_->SetProperty(views::kViewIgnoredByLayoutKey, true);
     }
     Place();
     GetApp()->window_opened(id_, (__bridge void*)sidebar_);
@@ -166,6 +188,9 @@ class Window : public TabStripModelObserver, public views::ViewObserver {
     for (int i = 0; i < tabs->count(); ++i) {
       Opened(tabs->GetWebContentsAt(i));
     }
+    registry_observation_.Observe(
+        extensions::ExtensionRegistry::Get(browser_->GetProfile()));
+    ReportActions();
   }
 
   ~Window() override {
@@ -179,6 +204,39 @@ class Window : public TabStripModelObserver, public views::ViewObserver {
 
   int32_t id() const { return id_; }
   BrowserWindowInterface* browser() { return browser_; }
+
+  // What Chrome's toolbar button does: runs the action on the active tab, which grants the
+  // extension the tab (activeTab), and shows its popup at the sidebar's right edge. Views only
+  // takes a corner arrow for it: any other one fails a CHECK.
+  void RunExtensionAction(const std::string& id, int32_t y) {
+    Profile* profile = browser_->GetProfile();
+    const extensions::Extension* extension =
+        extensions::ExtensionRegistry::Get(profile)
+            ->enabled_extensions()
+            .GetByID(id);
+    content::WebContents* contents =
+        browser_->GetTabStripModel()->GetActiveWebContents();
+    if (!extension || !contents || !anchor_) {
+      return;
+    }
+    auto* runner =
+        extensions::ExtensionActionRunner::GetForWebContents(contents);
+    if (!runner ||
+        runner->RunAction(extension, /*grant_tab_permissions=*/true) !=
+            extensions::ExtensionAction::ShowAction::kShowPopup) {
+      return;
+    }
+    GURL url = extensions::ExtensionActionManager::Get(profile)
+                   ->GetExtensionAction(*extension)
+                   ->GetPopupUrl(extensions::ExtensionTabUtil::GetTabId(contents));
+    anchor_->SetBounds(column_->width(), y, 1, 1);
+    ExtensionPopup::ShowPopup(
+        browser_,
+        extensions::ExtensionViewHostFactory::CreatePopupHost(*extension, url,
+                                                              browser_),
+        views::BubbleAnchor(anchor_.get()), views::BubbleBorder::TOP_LEFT,
+        PopupShowAction::kShow, base::DoNothing());
+  }
 
  private:
   // Google's UI that prefs turn off, with no patch: the Google New Tab page and sign-in.
@@ -209,6 +267,27 @@ class Window : public TabStripModelObserver, public views::ViewObserver {
              toView:content.superview];
   }
 
+  void ReportActions() {
+    Profile* profile = browser_->GetProfile();
+    auto* manager = extensions::ExtensionActionManager::Get(profile);
+    std::vector<std::string> ids, names;
+    for (const auto& extension :
+         extensions::ExtensionRegistry::Get(profile)->enabled_extensions()) {
+      if (extension->is_extension() &&
+          manager->GetExtensionAction(*extension)) {
+        ids.push_back(extension->id());
+        names.push_back(extension->name());
+      }
+    }
+    std::vector<const char*> id_pointers, name_pointers;
+    for (size_t i = 0; i < ids.size(); ++i) {
+      id_pointers.push_back(ids[i].c_str());
+      name_pointers.push_back(names[i].c_str());
+    }
+    GetApp()->extension_actions(id_, static_cast<int32_t>(ids.size()),
+                                id_pointers.data(), name_pointers.data());
+  }
+
   void Opened(content::WebContents* contents) {
     PageObserver::CreateForWebContents(contents);
     GetApp()->page_opened(id_, IdOf(contents));
@@ -234,26 +313,50 @@ class Window : public TabStripModelObserver, public views::ViewObserver {
   void OnViewIsDeleting(views::View* view) override {
     view->RemoveObserver(this);
     column_ = nullptr;
+    anchor_ = nullptr;
+  }
+
+  // extensions::ExtensionRegistryObserver:
+  void OnExtensionLoaded(content::BrowserContext*,
+                         const extensions::Extension*) override {
+    ReportActions();
+  }
+  void OnExtensionUnloaded(content::BrowserContext*,
+                           const extensions::Extension*,
+                           extensions::UnloadedExtensionReason) override {
+    ReportActions();
   }
 
   raw_ptr<BrowserView> browser_view_;
   raw_ptr<BrowserWindowInterface> browser_;
   const int32_t id_;
   raw_ptr<views::View> column_ = nullptr;
+  raw_ptr<views::View> anchor_ = nullptr;
   NSView* __strong sidebar_ = nil;
+  base::ScopedObservation<extensions::ExtensionRegistry,
+                          extensions::ExtensionRegistryObserver>
+      registry_observation_{this};
 };
 
 // ArbaleteEngine (arbalete/app.h):
 
-int32_t OpenPage(int32_t window, const char* url) {
+Window* Find(int32_t window) {
   for (auto& [browser, open] : Windows()) {
     if (open->id() == window) {
-      content::WebContents* contents =
-          chrome::AddAndReturnTabAt(browser, GURL(url), -1, false);
-      return contents ? IdOf(contents) : 0;
+      return open.get();
     }
   }
-  return 0;
+  return nullptr;
+}
+
+int32_t OpenPage(int32_t window, const char* url) {
+  Window* open = Find(window);
+  if (!open) {
+    return 0;
+  }
+  content::WebContents* contents =
+      chrome::AddAndReturnTabAt(open->browser(), GURL(url), -1, false);
+  return contents ? IdOf(contents) : 0;
 }
 
 void Post(void (*task)(void*), void* context, int64_t delay_ms) {
@@ -264,7 +367,13 @@ void Post(void (*task)(void*), void* context, int64_t delay_ms) {
       base::Milliseconds(delay_ms));
 }
 
-constexpr ArbaleteEngine kEngine = {&OpenPage, &Post};
+void RunExtensionAction(int32_t window, const char* extension, int32_t y) {
+  if (Window* open = Find(window)) {
+    open->RunExtensionAction(extension, y);
+  }
+}
+
+constexpr ArbaleteEngine kEngine = {&OpenPage, &Post, &RunExtensionAction};
 
 // Waits for the browser view to be in its window, which Chrome makes once the view exists.
 class Pending : public views::ViewObserver {

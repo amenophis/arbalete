@@ -8,15 +8,20 @@ mod engine;
 
 use arbalete_core::sidebar::NodeKind;
 use arbalete_core::store;
-use engine::{Page, Window};
+use engine::{ExtensionAction, Page, Window};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::ffi::{CString, c_char, c_void};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::PathBuf;
 
 unsafe extern "C" {
-    fn arbalete_ui_chrome_sidebar(window: i32, view: *mut c_void);
+    fn arbalete_ui_chrome_sidebar(
+        window: i32,
+        view: *mut c_void,
+        run_action: extern "C" fn(window: i32, extension: *const c_char, y: i32),
+    );
     fn arbalete_ui_chrome_tabs(window: i32, titles: *const c_char);
+    fn arbalete_ui_chrome_actions(window: i32, ids: *const c_char, names: *const c_char);
     fn arbalete_ui_chrome_sidebar_closed(window: i32);
 }
 
@@ -33,11 +38,31 @@ thread_local! {
 }
 
 fn window_opened(window: Window, sidebar: *mut c_void) {
-    unsafe { arbalete_ui_chrome_sidebar(window.id(), sidebar) };
+    unsafe { arbalete_ui_chrome_sidebar(window.id(), sidebar, run_action) };
     // Once the first window is done opening.
     if !RESTORED.replace(true) {
         engine::post(move || restore_session(window));
     }
+}
+
+/// The sidebar's button for an extension's action, `y` points from the sidebar's top.
+extern "C" fn run_action(window: i32, extension: *const c_char, y: i32) {
+    let extension = unsafe { CStr::from_ptr(extension) }.to_string_lossy();
+    engine::run_extension_action(Window::of(window), &extension, y);
+}
+
+/// Gives the window's sidebar a button per extension action.
+fn extension_actions_changed(window: Window, actions: Vec<ExtensionAction>) {
+    let lines = |field: fn(&ExtensionAction) -> &str| {
+        let text = actions
+            .iter()
+            .map(|action| field(action).replace('\n', " "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        CString::new(text).unwrap_or_default()
+    };
+    let (ids, names) = (lines(|action| &action.id), lines(|action| &action.name));
+    unsafe { arbalete_ui_chrome_actions(window.id(), ids.as_ptr(), names.as_ptr()) };
 }
 
 fn window_closed(window: Window) {

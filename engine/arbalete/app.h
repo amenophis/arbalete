@@ -24,6 +24,9 @@ typedef struct {
   int32_t (*open_page)(int32_t window, const char* url);
   // Runs `task(context)` in `delay_ms` milliseconds, 0 for once the current work is done.
   void (*post)(void (*task)(void* context), void* context, int64_t delay_ms);
+  // Runs the extension's action on the window's active tab, as Chrome's toolbar button does. Its
+  // popup hangs beside the sidebar, `y` points from its top.
+  void (*run_extension_action)(int32_t window, const char* extension, int32_t y);
 } ArbaleteEngine;
 
 // What Chromium calls in the app.
@@ -42,6 +45,12 @@ void arbalete_engine_page_title_changed(int32_t page, const char* title);
 // The page's primary frame committed a navigation to `url`.
 void arbalete_engine_page_url_changed(int32_t page, const char* url);
 void arbalete_engine_page_closed(int32_t page);
+
+// The extensions with an action in the window's profile, each by its id and name.
+void arbalete_engine_extension_actions(int32_t window,
+                                       int32_t count,
+                                       const char* const* ids,
+                                       const char* const* names);
 
 #ifdef __cplusplus
 }  // extern "C"

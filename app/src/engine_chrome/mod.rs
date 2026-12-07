@@ -14,6 +14,7 @@ pub struct Engine {
         context: *mut c_void,
         delay_ms: i64,
     ),
+    run_extension_action: unsafe extern "C" fn(window: i32, extension: *const c_char, y: i32),
 }
 
 static ENGINE: OnceLock<&'static Engine> = OnceLock::new();
@@ -27,6 +28,10 @@ fn engine() -> &'static Engine {
 pub struct Window(i32);
 
 impl Window {
+    pub fn of(id: i32) -> Self {
+        Self(id)
+    }
+
     pub fn id(self) -> i32 {
         self.0
     }
@@ -42,6 +47,21 @@ pub fn open_page(window: Window, url: &str) -> Option<Page> {
     let url = CString::new(url).ok()?;
     let page = unsafe { (engine().open_page)(window.0, url.as_ptr()) };
     (page != 0).then_some(Page(page))
+}
+
+/// An extension with an action, which shows in the sidebar.
+pub struct ExtensionAction {
+    pub id: String,
+    pub name: String,
+}
+
+/// Runs the extension's action on `window`'s active tab, as Chrome's toolbar button does: its
+/// popup hangs beside the sidebar, `y` points from its top.
+pub fn run_extension_action(window: Window, extension: &str, y: i32) {
+    let Ok(extension) = CString::new(extension) else {
+        return;
+    };
+    unsafe { (engine().run_extension_action)(window.0, extension.as_ptr(), y) };
 }
 
 /// Runs `task` on the UI thread, once the current work is done.
@@ -109,4 +129,25 @@ pub unsafe extern "C" fn arbalete_engine_page_url_changed(page: i32, url: *const
 #[unsafe(no_mangle)]
 pub extern "C" fn arbalete_engine_page_closed(page: i32) {
     crate::page_closed(Page(page));
+}
+
+/// # Safety
+/// `ids` and `names` hold `count` NUL-terminated strings each.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn arbalete_engine_extension_actions(
+    window: i32,
+    count: i32,
+    ids: *const *const c_char,
+    names: *const *const c_char,
+) {
+    let count = usize::try_from(count).unwrap_or_default();
+    let actions = (0..count)
+        .map(|i| unsafe {
+            ExtensionAction {
+                id: text(*ids.add(i)),
+                name: text(*names.add(i)),
+            }
+        })
+        .collect();
+    crate::extension_actions_changed(Window(window), actions);
 }
