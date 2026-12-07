@@ -1,10 +1,12 @@
 name: Chromium
 
-# Arbalete takes each new CEF on its own: the cef crate takes it, Renovate has
-# amenophis/cef-builds build it with the codecs and release it to amenophis/cef-codecs, then
-# proposes that release here. Should a step stall, like a failed build, a runner left off or a pull
-# request left open, this opens an issue once the newest crate's CEF has been out a week without
-# reaching main, and closes it once it has.
+# Arbalete takes each new CEF build on its own: Renovate has amenophis/cef-builds build it with the
+# codecs as soon as CEF publishes it and release it to amenophis/cef-codecs, then proposes that
+# release here. This opens an issue once Arbalete has been a week behind CEF's builds, and closes it
+# once it caught up. Behind means, as amenophis/cef-builds' README says which CEF to follow:
+# - a newer CEF build of Arbalete's branch, which carries Chromium's security fixes;
+# - a newer CEF major, unless Arbalete is on the branch Chrome extends while Chrome no longer
+#   patches that newer major.
 on:
   schedule:
     - cron: "17 7 * * *"
@@ -23,24 +25,44 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TITLE: Chromium is behind
         run: |
-          # The crate names its CEF after `+` in its version: 156.0.0+156.0.7.
-          ours=$(sed -n '/^name = "cef"$/{n;s/^version = ".*+\(.*\)"/\1/p;}' Cargo.lock)
-          read -r crate published < <(curl -fsSL -A "arbalete (https://github.com/amenophis/arbalete)" \
-            "https://crates.io/api/v1/crates/cef/versions?per_page=100" |
-            jq -r '[.versions[] | select(.yanked | not)][0] | "\(.num) \(.created_at)"')
-          latest=${crate#*+}
+          # cef-codecs = "cef-156.0.31-codecs.12" takes CEF 156.0.31.
+          ours=$(sed -n 's/^cef-codecs = "cef-\(.*\)-codecs.*"$/\1/p' Cargo.toml)
+          major=${ours%%.*}
+          builds=$(curl -fsSL https://cef-builds.spotifycdn.com/index.json |
+            jq -c '[.macosarm64.versions[] | {version: (.cef_version | split("+")[0]), at: .files[0].last_modified}]')
+          # The newest build of Arbalete's branch, and the first build of the newest major.
+          read -r newest newest_at < <(echo "$builds" |
+            jq -r --arg m "$major." '[.[] | select(.version | startswith($m))] | max_by(.at) | "\(.version) \(.at)"')
+          read -r next next_at < <(echo "$builds" |
+            jq -r 'map(.major = (.version | split(".")[0] | tonumber)) | (map(.major) | max) as $top |
+              [.[] | select(.major == $top)] | min_by(.at) | "\(.major) \(.at)"')
+          chrome=$(curl -fsSL "https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=Mac&num=1" |
+            jq -r '.[0].version')
+          extended=$(curl -fsSL "https://chromiumdash.appspot.com/fetch_releases?channel=Extended&platform=Mac&num=1" |
+            jq -r '.[0].version')
+          age() { echo $(( ($(date +%s) - $(date -d "$1" +%s)) / 86400 )); }
+
+          reasons=""
+          if [ "$newest" != "$ours" ] && [ "$(age "$newest_at")" -ge 7 ]; then
+            reasons="$reasons
+          - CEF $newest, on Arbalete's branch, has been out for $(age "$newest_at") days: it carries Chromium's security fixes."
+          fi
+          # Chrome patches its stable major and the one it extends only.
+          if [ "$next" -gt "$major" ] && [ "$(age "$next_at")" -ge 7 ] &&
+            ! { [ "$major" = "${extended%%.*}" ] && [ "$next" -lt "${chrome%%.*}" ]; }; then
+            reasons="$reasons
+          - CEF $next has had builds for $(age "$next_at") days."
+          fi
+
           issue=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number -q '.[0].number')
-          if [ "$latest" = "$ours" ]; then
+          if [ -z "$reasons" ]; then
             if [ -n "$issue" ]; then gh issue close "$issue" --comment "Arbalete takes CEF $ours."; fi
             exit 0
           fi
-          days=$(( ($(date +%s) - $(date -d "$published" +%s)) / 86400 ))
-          [ "$days" -ge 7 ] || exit 0
-          chrome=$(curl -fsSL "https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=Mac&num=1" |
-            jq -r '.[0].version')
-          body="Arbalete takes CEF $ours, while the cef crate $crate has taken CEF $latest for $days days. Chrome stable on macOS is $chrome.
+          body="Arbalete takes CEF $ours. Chrome stable on macOS is $chrome, extended stable $extended.
+          $reasons
 
-          A new CEF goes: the cef crate, a pull request of Renovate's in amenophis/cef-builds building it on the maintainer's Mac (merged on its own on the same Chromium major), its release in amenophis/cef-codecs, then Renovate's pull request here. One of them stalled."
+          A new CEF goes: Renovate's pull request in amenophis/cef-builds building it on the maintainer's Mac (merged on its own on the same Chromium major), its release in amenophis/cef-codecs, then Renovate's pull request here. One of them stalled, or a new major waits for its patches."
           if [ -n "$issue" ]; then
             gh issue edit "$issue" --body "$body"
           else
