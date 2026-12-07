@@ -1,6 +1,7 @@
 # 0020 — Building on Chromium directly instead of CEF
 
-- Status: proposed (a study; nothing changes until the spike below says go)
+- Status: proposed (a study). The spike below ran on 2026-12-07 and says go; moving off CEF is still the
+  maintainer's call
 - Date: 2026-12-07
 
 ## Context
@@ -295,3 +296,78 @@ This needs the maintainer's yes first: about 150 GB of disk, a checkout of 1–3
 build time. Decide on its go and no-go criteria. If it says go, this ADR is rewritten as the decision with
 the migration above. If it says no-go, it is closed as rejected with the spike's numbers, and the CEF update
 policy from the first study stands.
+
+## 7. Spike results (2026-12-07)
+
+The spike ran in one day instead of a week. Its code is on the branch `spike/chromium-fork`, under
+`spike/chromium/`, and is not meant to be merged: an `arbalete/` C++ directory, four patches, the SwiftUI
+sidebar and a Rust bridge to `arbalete-core`.
+
+### What was built
+
+- **Chromium 159.0.8154.59**, checked out without history and built as `chrome` (non-official,
+  `symbol_level=0`, proprietary codecs).
+- **The hook**: Chromium already has an extension point for embedders, `EmbedderBrowserWindowFeatures`. Its
+  `Init`, `InitPostBrowserViewConstruction` and `TearDown` methods are empty and commented "Embedder
+  implementation goes here". Three of the four patches fill them in and add our files to their `BUILD.gn`. The
+  fourth makes `BrowserView::IsToolbarVisible()` return false.
+- **The sidebar**: the spike turns on Chrome's vertical tabs, which keeps a column at the window's left, and
+  lays the SwiftUI sidebar over that column. The sidebar is an `NSView` beside Views' content view. It lists
+  the tabs from `TabStripModel`, switches tabs, opens new ones and shows a button per extension action.
+- **Rust and Swift are loaded with `dlopen`, not linked.** Chromium links its own Rust standard library, so a
+  Rust static library of ours would bring a second one. `arbalete-core` is built by Cargo as a dynamic library
+  and the sidebar by `swiftc`. The spike restores a session's tabs from `arbalete-core` this way.
+
+### Results against the criteria
+
+| Criterion | Target | Measured | |
+|---|---|---|---|
+| Upstream files patched | ≤ ~15 | **4 files, 19 changed lines** | go |
+| Rebase onto the next milestone | ≤ half a day + one build | **159 → 160.0.8195.7: 4 of 4 patches applied cleanly, 0 conflicts, 0 changes to our layer.** Sync 8.5 min, then one build. | go |
+| Incremental build after a change in `arbalete/` | < 5 min | **19–32 s** (`.mm` file 19–22 s, `browser_view.cc` 32 s) | go |
+| Full build on the M5 | < 4 h | **1 h 48** for 160 alone (6,466 s; 16.4 CPU-hours; peak RSS 4.8 GB). 159 took 2 h 28 while a cef-builds run shared the Mac. | go |
+| Sidebar and overlays without wide Views/`NativeWidgetMac` changes | | **None needed** (two pitfalls below, both solved in our own code) | go |
+| Extension popups and prompts without Chrome's toolbar | | **Work with the toolbar hidden** | go |
+
+Other numbers: checkout 7 min 22 s plus 42 s of hooks, 33 GB; output directory 7–8 GB per build; build
+memory stayed under 5 GB, so the 32 GB Mac never swapped when building alone.
+
+### What works
+
+- **Extensions, with no shim.** uBlock Origin Lite and Bitwarden install from the Chrome Web Store with
+  Chrome's own prompts and no patch. Their action popups open from the sidebar's buttons: Bitwarden's popup
+  shows in full beside the sidebar. A test extension confirms that `chrome.tabs.query` (active tab, tabs of
+  the window), `chrome.windows.getCurrent` and `chrome.tabs.create` all return the real window's state from
+  the popup and from the service worker. A tab created by the extension appears in the sidebar at once.
+- **The Command Bar overlay**: a SwiftUI text field shows above the page, centred on it.
+- **Session restore** from `arbalete-core` through the dynamic library.
+- 1Password was not tested: the maintainer does not use it.
+
+### Pitfalls found
+
+- **Views only anchors bubbles by a corner.** `ExtensionPopup` crashes (a `CHECK` in
+  `bubble_dialog_delegate_view.cc`) with any other arrow. The spike anchors popups to an empty view at the
+  sidebar's right edge, level with its action buttons.
+- **The empty vertical tab strip is a window-drag area.** `BridgedContentView`'s `hitTest:` returns `nil` for
+  it, so clicks never reached a sidebar placed inside the content view. Placing the sidebar beside the content
+  view, just below the window buttons, fixes it.
+- **googlesource rate-limits anonymous syncs** (HTTP 429, "Short term server-time rate limit exceeded"), and
+  `gclient sync --revision` on a shallow checkout fetched without limit and hung. Fetching only the release tag
+  at depth 1, syncing three dependencies at a time with retries, and a gclient `cache_dir` avoid both.
+  cef-builds should do the same.
+- **A keychain prompt** on first launch, as Chrome asks for its "Safe Storage" key; `--use-mock-keychain`
+  avoids it in tests.
+- **One Mac for two big builds** swaps: running the spike's build next to a cef-builds run cost about 40 min.
+
+### Not covered
+
+The spike did not remove Chrome's Google UI, build an official signed app, open more than one window, test
+typing in the Command Bar, or try the other features of section 2. Those are the porting work estimated in
+section 4. Nothing in the spike changes that estimate, except that the rebase and build costs look like its
+lower end.
+
+### Verdict
+
+**Go.** Every go criterion holds and no no-go criterion was hit. The extension story, the main reason for the
+move, works natively. Whether to start the two-to-three-month port is still the maintainer's decision. Until
+then decision 0001 holds and Arbalete stays on CEF.
