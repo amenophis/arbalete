@@ -15,11 +15,12 @@
 
 use crate::command::Command;
 use crate::engine::{self, ExtensionAction, Page, Window};
+use crate::menu::{self, Action};
 use crate::overlay::{self, Overlay};
 use crate::sidebar_state::{Tree, favicon_url};
 use crate::ui;
 use arbalete_core::favicon;
-use arbalete_core::sidebar::{NodeId, NodeKind, ProfileId, Sidebar, SpaceId};
+use arbalete_core::sidebar::{Error, NodeId, NodeKind, ProfileId, Sidebar, SpaceId, Tab};
 use arbalete_core::store;
 use serde_json::json;
 use std::cell::{Cell, RefCell};
@@ -396,7 +397,7 @@ pub fn command(window: Window, command: Command) {
                 app.show_space(space);
             }
         }),
-        Command::Close(tab) => update(|app| app.close(tab)),
+        Command::Close(tab) => update(|app| app.close(tab, false)),
         Command::Pin(tab) => update(|app| {
             let space = app.sidebar.displayed();
             if let Some(tab) = tab.or(space.selected) {
@@ -418,6 +419,75 @@ pub fn command(window: Window, command: Command) {
         }),
         Command::Rename(id, name) => update(|app| {
             let _ = app.sidebar.rename(id, &name);
+        }),
+        Command::MoveSpace(id, index) => update(|app| {
+            let _ = app.sidebar.move_space(id, index);
+        }),
+        // A row's menu, and what its items ask.
+        Command::Menu(target) => {
+            if let Some(entries) = with(|app| menu::build(&app.sidebar, target)) {
+                crate::popup_menu::pop_up(entries, perform);
+            }
+        }
+        Command::ChooseMenu(target, item) => {
+            let entries = with(|app| menu::build(&app.sidebar, target));
+            if let Some(action) = entries.and_then(|entries| menu::find(entries, &item)) {
+                perform(action);
+            }
+        }
+        Command::TabsMenu(tabs) => {
+            let entries = with(|app| menu::tabs_menu(&app.sidebar, &tabs));
+            crate::popup_menu::pop_up(entries, perform);
+        }
+        Command::DuplicateRow(id) => update(|app| {
+            let _ = app.sidebar.duplicate_below(id);
+        }),
+        Command::CloseTabsBelow(tab) => update(|app| app.close_rows(|s| s.remove_below(tab))),
+        Command::CloseTabsAbove(tab) => update(|app| app.close_rows(|s| s.remove_above(tab))),
+        Command::CloseOtherTabs(tab) => update(|app| app.close_rows(|s| s.remove_others(tab))),
+        Command::DeleteFolder(folder) => {
+            update(|app| app.close_rows(|s| s.remove_folder(folder)));
+        }
+        // The selected tab last, so that the others do not show on the way.
+        Command::CloseFolderTabs(folder) => update(|app| {
+            let selected = app.sidebar.displayed().selected;
+            let mut tabs = app.sidebar.folder_tabs(folder).unwrap_or_default();
+            tabs.sort_by_key(|&tab| Some(tab) == selected);
+            for tab in tabs {
+                app.close(Some(tab), true);
+            }
+        }),
+        Command::RemoveFavorite(tab) => update(|app| {
+            if app.sidebar.is_favorite(tab) {
+                app.close_rows(|s| s.remove(tab).map(|()| Vec::new()));
+            }
+        }),
+        Command::NewFolder(parent) => {
+            let folder = update(|app| {
+                let parent = parent.unwrap_or(app.sidebar.displayed().pinned);
+                // Like Arc's.
+                app.sidebar.add_folder(parent, "Untitled")
+            });
+            if let Ok(folder) = folder {
+                ui::send(window, "arbalete:rename", &json!(folder).to_string());
+            }
+        }
+        Command::FolderWith(tabs) => {
+            if let Ok(folder) = update(|app| app.sidebar.folder_with(&tabs, "Untitled")) {
+                ui::send(window, "arbalete:rename", &json!(folder).to_string());
+            }
+        }
+        Command::FolderToSpace(folder) => update(|app| {
+            let _ = app.sidebar.folder_to_space(folder);
+        }),
+        Command::SetPinnedUrl(tab, url) => update(|app| {
+            let _ = app.sidebar.set_saved_url(tab, &url);
+        }),
+        Command::DeleteSpace(space) => update(|app| {
+            let _ = app.sidebar.delete_space(space);
+        }),
+        Command::SpaceToFolder(space, into) => update(|app| {
+            let _ = app.sidebar.space_to_folder(space, into);
         }),
         // The shown page's; Chrome's own keys for them act on its active tab, the same page.
         Command::Back => with(App::shown).map_or((), |page| page.go(-1)),
@@ -459,6 +529,39 @@ pub fn command(window: Window, command: Command) {
     }
 }
 
+/// Runs the item picked in a menu of the window the app drives, once the menu is gone.
+fn perform(action: Action) {
+    let Some(window) = with(|app| app.window) else {
+        return;
+    };
+    let run = move |commands: Vec<Command>| {
+        engine::post(move || commands.into_iter().for_each(|c| command(window, c)));
+    };
+    match action {
+        Action::Run(command) => run(vec![command]),
+        Action::RunEach(commands) => run(commands),
+        Action::Ask(event, detail) => ui::send(window, event, &detail.to_string()),
+        Action::CopyLink(url) => crate::popup_menu::copy(&url),
+        Action::Share(url) => crate::popup_menu::share(&url),
+        Action::EditPinnedUrl { tab, url } => {
+            let detail = "This is what opens first when you click this tab.";
+            if let Some(url) = crate::popup_menu::prompt("Edit Pinned URL", detail, &url, "Save") {
+                run(vec![Command::SetPinnedUrl(tab, url)]);
+            }
+        }
+        Action::Confirm {
+            question,
+            detail,
+            button,
+            command,
+        } => {
+            if crate::popup_menu::confirm(&question, detail, button) {
+                run(vec![command]);
+            }
+        }
+    }
+}
+
 /// Shows the Command Bar, empty to open a tab or holding the shown tab's address to edit it.
 fn show_overlay(window: Window, edit: bool) {
     let overlay = with(|app| overlay::show(window, &app.sidebar, edit));
@@ -489,7 +592,7 @@ impl App {
     }
 
     /// The model's tab of a page.
-    fn tab_mut(&mut self, page: Page) -> Option<&mut arbalete_core::sidebar::Tab> {
+    fn tab_mut(&mut self, page: Page) -> Option<&mut Tab> {
         let tab = *self.tabs.get(&page)?;
         self.sidebar.tab_mut(tab)
     }
@@ -525,8 +628,9 @@ impl App {
     }
 
     /// Closes a tab, or the displayed one, as the CEF build does: a favorite, or a pinned tab
-    /// with a page, stays and goes back to its saved address; the others go.
-    fn close(&mut self, tab: Option<NodeId>) {
+    /// with a page, or any pinned tab with `keep_pinned`, stays and goes back to its saved
+    /// address; the others go.
+    fn close(&mut self, tab: Option<NodeId>, keep_pinned: bool) {
         let selected = self.sidebar.displayed().selected;
         let Some(tab) = tab
             .or(selected)
@@ -534,7 +638,7 @@ impl App {
         else {
             return;
         };
-        let open = self.loaded(tab) || selected == Some(tab);
+        let open = keep_pinned || self.loaded(tab) || selected == Some(tab);
         let sidebar = &mut self.sidebar;
         let next = if sidebar.is_favorite(tab) || (sidebar.is_pinned(tab) && open) {
             self.unload(tab);
@@ -547,6 +651,19 @@ impl App {
         };
         if selected == Some(tab) {
             self.show_next(next);
+        }
+    }
+
+    /// Removes rows with `remove`; when the selected tab was one of them, shows the tab closing
+    /// it would have shown, if it is left. Like a selection, an unknown row is ignored.
+    fn close_rows(&mut self, remove: impl FnOnce(&mut Sidebar) -> Result<Vec<Tab>, Error>) {
+        let selected = self.sidebar.displayed().selected;
+        let next = selected.and_then(|tab| self.sidebar.next_after_close(tab));
+        if remove(&mut self.sidebar).is_err() {
+            return;
+        }
+        if selected.is_some_and(|tab| self.sidebar.node(tab).is_none()) {
+            self.show_next(next.filter(|&tab| self.sidebar.node(tab).is_some()));
         }
     }
 
@@ -747,7 +864,7 @@ fn state_json(app: &App) -> serde_json::Value {
     let displayed = sidebar.displayed();
     let tree = Tree {
         sidebar,
-        tab: |id, tab: &arbalete_core::sidebar::Tab, profile| {
+        tab: |id, tab: &Tab, profile| {
             json!({
                 "id": id,
                 "url": tab.url,

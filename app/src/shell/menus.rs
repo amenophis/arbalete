@@ -12,7 +12,7 @@ pub(super) fn show_menu(target: Target) {
         return;
     };
     #[cfg(target_os = "macos")]
-    crate::mac::pop_up(entries);
+    crate::popup_menu::pop_up(entries, crate::shell::perform);
 }
 
 /// Shows the developer bar's extensions menu at the pointer, like Arc's: the displayed Space's
@@ -26,7 +26,7 @@ pub(super) fn show_extensions_menu() {
         .collect();
     let entries = menu::extensions_menu(&extensions);
     #[cfg(target_os = "macos")]
-    crate::mac::pop_up(entries);
+    crate::popup_menu::pop_up(entries, crate::shell::perform);
 }
 
 /// The profile whose extensions act: the Little Arbalete window's in front last, if any, else the
@@ -56,7 +56,7 @@ pub(super) fn show_extension_menu(id: Option<&String>) {
         pinned,
     );
     #[cfg(target_os = "macos")]
-    crate::mac::pop_up(entries);
+    crate::popup_menu::pop_up(entries, crate::shell::perform);
 }
 
 /// Runs an item of a row's menu, as if it was picked.
@@ -74,13 +74,13 @@ pub fn perform(action: Action) {
         Action::RunEach(commands) => commands.into_iter().for_each(run),
         Action::Ask(event, detail) => ask(event, &detail),
         #[cfg(target_os = "macos")]
-        Action::CopyLink(url) => crate::mac::copy(&url),
+        Action::CopyLink(url) => crate::popup_menu::copy(&url),
         #[cfg(target_os = "macos")]
-        Action::Share(url) => crate::mac::share(&url),
+        Action::Share(url) => crate::popup_menu::share(&url),
         #[cfg(target_os = "macos")]
         Action::EditPinnedUrl { tab, url } => {
             let detail = "This is what opens first when you click this tab.";
-            if let Some(url) = crate::mac::prompt("Edit Pinned URL", detail, &url, "Save") {
+            if let Some(url) = crate::popup_menu::prompt("Edit Pinned URL", detail, &url, "Save") {
                 run(Command::SetPinnedUrl(tab, url));
             }
         }
@@ -91,7 +91,7 @@ pub fn perform(action: Action) {
             button,
             command,
         } => {
-            if crate::mac::confirm(&question, detail, button) {
+            if crate::popup_menu::confirm(&question, detail, button) {
                 run(command);
             }
         }

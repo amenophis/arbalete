@@ -1,5 +1,5 @@
 //! The native menus of the sidebar's rows and Spaces, built from the sidebar: the app shows them
-//! (app/src/mac.rs) and runs the item picked (shell::perform).
+//! (app/src/popup_menu.rs) and runs the item picked.
 
 use crate::command::{Command, SiteData, Target};
 use arbalete_core::easel;

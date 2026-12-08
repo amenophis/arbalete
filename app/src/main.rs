@@ -14,6 +14,8 @@ mod motion;
 #[cfg(target_os = "macos")]
 mod native;
 mod permissions;
+#[cfg(target_os = "macos")]
+mod popup_menu;
 mod settings;
 mod shell;
 mod sidebar_state;

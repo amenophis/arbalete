@@ -261,7 +261,8 @@ pub fn close() {
 /// quitting.
 #[cfg(target_os = "macos")]
 pub fn quit() {
-    if app_settings().warn_before_quit && !crate::mac::confirm("Quit Arbalete?", "", "Quit") {
+    if app_settings().warn_before_quit && !crate::popup_menu::confirm("Quit Arbalete?", "", "Quit")
+    {
         return;
     }
     close();

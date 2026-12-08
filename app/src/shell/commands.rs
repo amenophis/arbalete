@@ -219,7 +219,7 @@ fn run_command(command: Command) {
             let url = STATE
                 .with_borrow_mut(|state| active_tab(&mut state.sidebar).map(|tab| tab.url.clone()));
             if let Some(url) = url {
-                crate::mac::copy(&shown_url(&url));
+                crate::popup_menu::copy(&shown_url(&url));
                 toast(json!({ "text": "Copied Current URL", "icon": "link" }));
             }
         }
@@ -240,7 +240,7 @@ fn run_command(command: Command) {
                 active_tab(&mut state.sidebar).map(|tab| format!("[{}]({})", tab.label(), tab.url))
             });
             if let Some(link) = link {
-                crate::mac::copy(&link);
+                crate::popup_menu::copy(&link);
                 toast(json!({ "text": "Copied Current URL", "icon": "link" }));
             }
         }
@@ -261,7 +261,7 @@ fn run_command(command: Command) {
         (Command::TabsMenu(ids), _) => {
             let entries = STATE.with_borrow(|state| menu::tabs_menu(&state.sidebar, &ids));
             #[cfg(target_os = "macos")]
-            crate::mac::pop_up(entries);
+            crate::popup_menu::pop_up(entries, crate::shell::perform);
         }
         (Command::MenuTargets { view, targets }, _) => {
             win()
@@ -587,7 +587,7 @@ fn run_command(command: Command) {
             {
                 let question = format!("Remove “{}”?", extension.name);
                 let detail = "Its data in this profile is deleted too.";
-                if !crate::mac::confirm(&question, detail, "Remove") {
+                if !crate::popup_menu::confirm(&question, detail, "Remove") {
                     return;
                 }
             }
