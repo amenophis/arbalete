@@ -247,8 +247,8 @@ overlays inside it. The spike (section 7) met every go criterion.
 - **Where the code lives**: the C++ layer (`arbalete/` in the spike) and the patches go in this repository,
   under `engine/`. There is no public Chromium fork: the build fetches Chromium from upstream by release tag
   and applies them.
-- **Where it builds**: on the maintainer's Mac, in a private build repository like `amenophis/cef-builds`.
-  It syncs one release tag at depth 1, a few dependencies at a time, with a gclient cache (section 7).
+- **Where it builds**: on the maintainer's Mac, in the private `amenophis/cef-builds` beside CEF, on the same
+  runner, with releases in the public `amenophis/cef-codecs`. Both keep their names until CEF goes. It syncs one release tag at depth 1, a few dependencies at a time, with a gclient cache (section 7).
 - **Rust and Swift** are built by Cargo and `swiftc` as dynamic libraries that the C++ layer loads, as in the
   spike, rather than linked into Chromium's build.
 - **The pace**: the next milestone's rebase starts at Chrome's beta, so each stable ships within days.
@@ -550,3 +550,32 @@ Each commit keeps the app's behavior and passes `mise run check`:
 
 Then a test copy, hidden on a scratch data directory, checks tabs, popups, Peek, downloads, find, the developer
 tools and the extensions' popups before the pull request.
+
+## 10. The //chrome engine's foundation (step 4)
+
+Step 4 starts with what every ported feature needs, on 160.0.8195.7 (`engine/README.md`):
+
+- **`engine/`**: the spike's C++ layer as production code, with no self-test, probe extension or demo
+  session, and the same four patches. `build.sh` fetches the release tag in `chromium-version`, applies
+  the engine and builds `chrome`; `sign.sh` signs the result as the releases are signed today.
+- **The app as a library**: the `cef` feature, the default, builds the app that ships; `chrome` builds
+  `app/src/lib.rs` as `libarbalete.dylib`, the native interface inside it. Chromium loads it from its
+  framework's `Libraries`. `app/src/engine_chrome` is the engine module of section 9 on //chrome, the
+  Rust side of `engine/arbalete/app.h`.
+- **The C interface's first slice**: Chromium calls the app at startup, when a window opens (with the
+  `NSView` over the column for its sidebar) or closes, and when a page opens, changes title or address,
+  or closes. The app opens pages and posts tasks through a table of functions it gets at startup. A
+  window is its browser's `SessionID`, a page its tab's handle.
+
+Checked once, end to end, in a hidden copy on a scratch profile: Chromium loads the library, a SwiftUI
+sidebar fills the column, the app opens the Today tabs of a generated session from Rust, and their titles
+come back through Rust to the sidebar. The same copy, with the library in its framework and signed by
+`sign.sh`, starts too. Applying the engine to the spike's build output and rebuilding took 34 s.
+
+The prebuilt Chromium comes from `amenophis/cef-builds`: its `arbalete-engine` names the Arbalete commit to
+build, and the release, `chromium-<version>-engine.<tree>`, is named by the hash of that commit's `engine/`
+tree, so that the app finds the build of its own engine. A public build was ruled out: GitHub's Mac runners
+have about 14 GB of disk for a 35 GB checkout, keep nothing between jobs, and stop at 6 hours.
+
+Each feature of section 2's table now ports on top of this: the interface grows by the calls that
+feature needs, and `lib.rs` takes over the app's modules as they stop depending on CEF.
