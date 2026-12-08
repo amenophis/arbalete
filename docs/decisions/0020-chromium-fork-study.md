@@ -584,3 +584,32 @@ the rest. A new Chromium tag is the costly case: a full build for a milestone, a
 
 Each feature of section 2's table now ports on top of this: the interface grows by the calls that
 feature needs, and `lib.rs` takes over the app's modules as they stop depending on CEF.
+
+## 11. Tabs, Spaces and the sidebar (step 4)
+
+The app's real sidebar (`SidebarView`) replaces the stand-in in the column, and core's model drives the
+window's `TabStripModel`, with no new patch:
+
+- **The model is the authority.** The displayed Space's selected tab is the active tab, its page opened when
+  it has none; favorites and every Space's pinned tabs are Chrome's pinned tabs, then every Space's other
+  tabs, in sidebar order. The app applies the model once the current task is done (`engine::post`), never
+  while Chromium calls it: what it asks Chromium calls it back at once.
+- **What the tab strip does on its own flows back**: titles, addresses, icons (kept where the sidebar
+  loads them from, as the CEF build does) and loading. A tab a page or an extension opens stays outside the
+  model until it commits an address past a blank one, then joins the displayed Space as a tab opened from
+  the shown one; a tab an extension activates or closes is selected or closed in the model. When the active
+  tab closes, the sidebar picks the next one, in the same Space, not Chrome's neighbor in the strip; and a
+  window closing all its tabs reports none of them, so that they stay in the model. Chrome's own list of pinned
+  tabs to open at launch is cleared as the window closes: the app restores its own.
+- **A blank tab when the Space shows none.** Chrome keeps a tab active in a window and closes the window
+  with its last tab: a Space with no selection shows a blank tab outside the model, closed once another
+  shows.
+- **The C interface** grows by `activate_page`, `close_page` and `arrange_pages` one way, and a page's
+  opener, activation, loading and icon the other.
+
+Checked in a hidden copy on a scratch profile and data directory, with a generated session and a probe
+extension: only the selected tab loads at startup; switching Spaces, selecting a Today tab, a pinned tab
+and a favorite activate the right tab, with the tab strip in sidebar order and pinned as the model says;
+a link opening a new tab, and an extension's `tabs.create`, `tabs.update` and `tabs.remove`, show in the
+sidebar. Not driven yet: windows after the first, closing from the sidebar's button (shown on hover only,
+not reached in a hidden copy), dragging, the menus, back, forward and reload, and the Command Bar.
