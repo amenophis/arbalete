@@ -673,3 +673,17 @@ does (`app/src/downloads.rs`), and every window's sidebar shows it. Cancelling g
 (`app/src/files.rs`). No new patch. Not ported yet: the profile's download location, which Chrome's
 settings replace for now, the library's Media section, and keeping the Web Store's packages out of the
 list.
+
+## 14. Permissions (step 4)
+
+Chrome's `PermissionRequestManager` keeps asking what a site may use, and keeps the user's decisions in the
+profile's content settings, as the CEF build's prompt does through CEF's handlers. Only its prompt is
+replaced: the engine sets each page's prompt factory to its own `PermissionPrompt`, which hands what is
+asked to the app (`permission_asked`, by Chromium's names for permissions, like `camera_stream`) and takes
+the answer back (`answer_permission`). The app shows the CEF build's prompt, at the top left of the page.
+Chrome's bubble would hang from the location bar, which the window hides. Chrome destroys the prompt as its
+tab hides and makes it again as the tab shows, so each window shows the prompt of the tab it shows. The
+factory is set with `set_view_factory_for_testing`, Chrome's one hook for another prompt: no new patch, but
+an upstream rename of the hook would need one, recorded here. Sharing the screen goes through Chrome's own
+desktop media picker, a dialog over the page, with no code of ours. Not ported yet: asking before a page
+opens another app (Chrome's external protocol dialog), the site controls, and the CEF build's own picker.
