@@ -124,7 +124,7 @@ use profiles::*;
 use screen_share::*;
 pub(crate) use screen_share::{SOURCE as SCREEN_SOURCE, media_changed};
 pub use scripting::*;
-pub use session::*;
+use session::*;
 pub use settings_ui::*;
 pub use site_controls::*;
 pub use sound::page_sound;

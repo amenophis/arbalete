@@ -140,9 +140,17 @@ pub fn load(path: &Path) -> Settings {
         .ok()
         .and_then(|json| serde_json::from_slice(&json).ok());
     settings.unwrap_or_else(|| {
-        crate::shell::keep_broken(path);
+        keep_broken(path);
         Settings::default()
     })
+}
+
+/// Sets a data file that cannot be loaded aside, so starting over from defaults does not lose it.
+pub fn keep_broken(path: &Path) {
+    match arbalete_core::store::set_aside(path) {
+        Ok(aside) => eprintln!("kept {} as {}", path.display(), aside.display()),
+        Err(error) => eprintln!("cannot set {} aside: {error}", path.display()),
+    }
 }
 
 #[cfg(test)]
