@@ -2,19 +2,8 @@
 
 use super::*;
 
-/// The Command Bar's width, at most, its search row's height, which its results add to, and
-/// the height its box keeps at most, centered in the window, like Arc's.
-const OVERLAY_WIDTH: i32 = 766;
-pub(super) const OVERLAY_ROW: i32 = 50;
-const OVERLAY_BOX: i32 = 338;
-
-/// Editing the address, the Command Bar sits over the docked sidebar's url bar instead, at
-/// least as wide as this and at most as `URL_EDIT_MAX`, like Arc's: its left edge and top are
-/// the url bar's.
-const URL_EDIT_WIDTH: i32 = 350;
-const URL_EDIT_MAX: i32 = 720;
-const URL_BAR_LEFT: i32 = 8;
-const URL_BAR_TOP: i32 = 44;
+pub(super) use crate::command_bar::OVERLAY_ROW;
+use crate::command_bar::OVERLAY_WIDTH;
 
 /// How many tabs selected last the tab switcher lists, at most.
 const RECENT_TABS: usize = 10;
@@ -29,8 +18,7 @@ const SWITCHER_MARGIN: i32 = 40;
 /// before without it.
 const SWITCHER_DELAY_MS: i64 = 100;
 
-/// The open tabs and history pages the Command Bar shows for a text, at most.
-const OVERLAY_TABS: usize = 3;
+/// The history pages the Command Bar shows for a text, at most.
 const OVERLAY_PAGES: usize = 5;
 
 /// Puts a tab first among the tabs selected last, which the tab switcher lists.
@@ -227,24 +215,14 @@ pub(super) fn round_overlay() {
 /// Centers the Command Bar on the window, or places it over the url bar, `height` tall.
 pub(super) fn place_overlay(height: i32) {
     place_overlay_by(|size| {
-        if win().over_url_bar.get() {
-            let width = URL_EDIT_WIDTH.max(sidebar_width() - 2 * URL_BAR_LEFT);
-            Rect {
-                x: URL_BAR_LEFT,
-                y: URL_BAR_TOP,
-                width: width.min(URL_EDIT_MAX).min(size.width - URL_BAR_LEFT - 80),
-                height,
-            }
-        } else {
-            // Inset 160 points from the window's sides, or 20 in a narrow window.
-            let margin = if size.width >= OVERLAY_WIDTH { 160 } else { 20 };
-            let width = OVERLAY_WIDTH.min(size.width - margin);
-            Rect {
-                x: (size.width - width) / 2,
-                y: ((size.height - OVERLAY_BOX) / 2).max(24),
-                width,
-                height,
-            }
+        let sidebar = win().over_url_bar.get().then(sidebar_width);
+        let [x, y, width, height] =
+            crate::command_bar::frame(size.width, size.height, height, sidebar);
+        Rect {
+            x,
+            y,
+            width,
+            height,
         }
     });
 }
@@ -269,33 +247,15 @@ pub(super) fn search_overlay(text: &str, surface: &'static str) {
     let wanted = text.trim().to_lowercase();
     let (tabs, profile) = STATE.with_borrow(|state| {
         let sidebar = &state.sidebar;
-        let tabs: Vec<_> = if wanted.is_empty() {
-            Vec::new()
-        } else {
-            let shown = sidebar.displayed().id;
-            sidebar
-                .tabs()
-                // A favorite belongs to no Space: an incognito window has none.
-                .filter(|(id, _)| {
-                    sidebar
-                        .space_of(*id)
-                        .map_or(!sidebar.is_incognito(shown), |space| {
-                            sidebar.reaches(shown, space)
-                        })
-                })
-                .filter(|(_, tab)| {
-                    tab.label().to_lowercase().contains(&wanted)
-                        || tab.url.to_lowercase().contains(&wanted)
-                })
-                .take(OVERLAY_TABS)
-                .filter_map(|(id, tab)| Some((id, tab.clone(), sidebar.profile_of(id)?)))
-                .collect()
-        };
-        (tabs, sidebar.displayed().profile)
+        (
+            crate::command_bar::open_tabs(sidebar, text),
+            sidebar.displayed().profile,
+        )
     });
     // Nothing typed, like Arc's: the sites visited most, one page each.
     let pages = with_history(profile, |history| {
-        let limit = if wanted.is_empty() { 8 } else { 1 } * (OVERLAY_PAGES + OVERLAY_TABS);
+        let limit = if wanted.is_empty() { 8 } else { 1 }
+            * (OVERLAY_PAGES + crate::command_bar::OVERLAY_TABS);
         history.suggest(text.trim(), limit, now())
     })
     .and_then(Result::ok)

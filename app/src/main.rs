@@ -3,6 +3,7 @@
 extern crate arbalete as _;
 
 mod command;
+mod command_bar;
 mod downloads;
 mod engine;
 mod extensions;

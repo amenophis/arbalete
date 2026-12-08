@@ -1,6 +1,6 @@
 //! The native interface (app/macos) in Chrome's window: the real sidebar, over the column Chrome
-//! keeps for its vertical tabs (app/macos/ChromeSidebar.swift). It gets the app's events and
-//! sends its commands as the CEF build's does (app/src/native.rs).
+//! keeps for its vertical tabs, and the Command Bar above the page (app/macos/ChromeSidebar.swift).
+//! It gets the app's events and sends its commands as the CEF build's does (app/src/native.rs).
 
 use crate::command::Command;
 use crate::engine::{self, Window};
@@ -13,7 +13,27 @@ unsafe extern "C" {
         view: *mut c_void,
         send: extern "C" fn(window: u32, command: *const c_char),
     );
-    fn arbalete_ui_chrome_event(window: i32, name: *const c_char, detail: *const c_char);
+    fn arbalete_ui_chrome_event(
+        window: i32,
+        surface: *const c_char,
+        name: *const c_char,
+        detail: *const c_char,
+    );
+    fn arbalete_ui_chrome_surface(
+        window: i32,
+        name: *const c_char,
+        shown: bool,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    );
+    fn arbalete_ui_chrome_size(
+        window: i32,
+        width: *mut f64,
+        height: *mut f64,
+        sidebar: *mut f64,
+    ) -> bool;
     fn arbalete_ui_chrome_sidebar_closed(window: i32);
 }
 
@@ -28,10 +48,56 @@ pub fn closed(window: Window) {
 
 /// Sends the window's sidebar an event, by its name and its JSON detail.
 pub fn send(window: Window, name: &str, detail: &str) {
-    let (Ok(name), Ok(detail)) = (CString::new(name), CString::new(detail)) else {
+    send_surface(window, "sidebar", name, detail);
+}
+
+/// Sends a view of the window's interface an event: "sidebar", or a panel's name like
+/// "overlay", the Command Bar's.
+pub fn send_surface(window: Window, surface: &str, name: &str, detail: &str) {
+    let (Ok(surface), Ok(name), Ok(detail)) = (
+        CString::new(surface),
+        CString::new(name),
+        CString::new(detail),
+    ) else {
         return;
     };
-    unsafe { arbalete_ui_chrome_event(window.id(), name.as_ptr(), detail.as_ptr()) };
+    unsafe {
+        arbalete_ui_chrome_event(
+            window.id(),
+            surface.as_ptr(),
+            name.as_ptr(),
+            detail.as_ptr(),
+        );
+    };
+}
+
+/// Shows a panel of the window's interface, like "overlay", at `frame`, x, y, width and height
+/// in points from the window's top left corner; or hides it.
+pub fn place(window: Window, surface: &str, frame: Option<[i32; 4]>) {
+    let Ok(surface) = CString::new(surface) else {
+        return;
+    };
+    let [x, y, width, height] = frame.unwrap_or_default().map(f64::from);
+    unsafe {
+        arbalete_ui_chrome_surface(
+            window.id(),
+            surface.as_ptr(),
+            frame.is_some(),
+            x,
+            y,
+            width,
+            height,
+        );
+    };
+}
+
+/// The window's size, and its sidebar's width, 0 while hidden, in points.
+pub fn size(window: Window) -> Option<(i32, i32, i32)> {
+    let (mut width, mut height, mut sidebar) = (0.0, 0.0, 0.0);
+    let known =
+        unsafe { arbalete_ui_chrome_size(window.id(), &mut width, &mut height, &mut sidebar) };
+    #[allow(clippy::cast_possible_truncation)]
+    known.then_some((width as i32, height as i32, sidebar as i32))
 }
 
 /// A command from a window's sidebar, as JSON (app/src/command.rs). Run once the interface's

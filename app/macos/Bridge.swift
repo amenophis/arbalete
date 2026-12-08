@@ -798,17 +798,7 @@ final class NativeWindow {
         sidebar = SidebarHost(window: window, model: app)
         let bar = CommandBar(app: app)
         commandBar = bar
-        // Measured on Arc's: rounded 12, edged like a panel, its shadow large and dropped.
-        let overlay = Surface(in: window, radius: 12) { CommandBarView(bar: bar) }
-        overlay.panelEdge()
-        overlay.shadow(opacity: 0.5, radius: 45, drop: 18)
-        // Like Arc's tab switcher, rounded 24.
-        bar.switched = { [weak overlay] in overlay?.radius = $0 ? 24 : 12 }
-        overlay.takesKeyboard = true
-        overlay.shown = { [weak bar] in
-            guard let field = bar?.field, field.currentEditor() == nil else { return }
-            field.window?.makeFirstResponder(field)
-        }
+        let overlay = commandBarSurface(for: bar, in: window)
         surfaces["overlay"] = overlay
         clicks = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) {
             [weak window, weak overlay, weak bar] event in
