@@ -1,0 +1,112 @@
+//! The web engine on //chrome (decision 0020, step 4): Chromium loads the app and calls the
+//! `arbalete_engine_*` functions, and the app calls Chromium back through the [`Engine`] it gets
+//! at startup. The C side is `engine/arbalete/app.h`; everything runs on the UI thread.
+
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::sync::OnceLock;
+
+/// What the app calls in Chromium: `ArbaleteEngine` in `engine/arbalete/app.h`.
+#[repr(C)]
+pub struct Engine {
+    open_page: unsafe extern "C" fn(window: i32, url: *const c_char) -> i32,
+    post: unsafe extern "C" fn(
+        task: unsafe extern "C" fn(*mut c_void),
+        context: *mut c_void,
+        delay_ms: i64,
+    ),
+}
+
+static ENGINE: OnceLock<&'static Engine> = OnceLock::new();
+
+fn engine() -> &'static Engine {
+    ENGINE.get().expect("Chromium started the app")
+}
+
+/// A browser window of Chromium's, by its session id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Window(i32);
+
+impl Window {
+    pub fn id(self) -> i32 {
+        self.0
+    }
+}
+
+/// A web page: a tab's, by its tab handle, unique while the app runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Page(i32);
+
+/// Opens `url` in a new background tab at the end of `window`'s tabs; none for a window that is
+/// gone.
+pub fn open_page(window: Window, url: &str) -> Option<Page> {
+    let url = CString::new(url).ok()?;
+    let page = unsafe { (engine().open_page)(window.0, url.as_ptr()) };
+    (page != 0).then_some(Page(page))
+}
+
+/// Runs `task` on the UI thread, once the current work is done.
+pub fn post(task: impl FnOnce() + Send + 'static) {
+    post_delayed(0, task);
+}
+
+/// Runs `task` on the UI thread in `ms` milliseconds.
+pub fn post_delayed(ms: i64, task: impl FnOnce() + Send + 'static) {
+    type Task = Box<dyn FnOnce()>;
+    unsafe extern "C" fn run(context: *mut c_void) {
+        let task = unsafe { Box::from_raw(context.cast::<Task>()) };
+        task();
+    }
+    let task: Box<Task> = Box::new(Box::new(task));
+    unsafe { (engine().post)(run, Box::into_raw(task).cast(), ms) };
+}
+
+/// # Safety
+/// `string` is a NUL-terminated string.
+unsafe fn text(string: *const c_char) -> String {
+    unsafe { CStr::from_ptr(string) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// # Safety
+/// `engine` outlives the app.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn arbalete_engine_start(engine: *const Engine) {
+    let _ = ENGINE.set(unsafe { &*engine });
+}
+
+/// # Safety
+/// `sidebar` is an `NSView` that lives as long as the window.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn arbalete_engine_window_opened(window: i32, sidebar: *mut c_void) {
+    crate::window_opened(Window(window), sidebar);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn arbalete_engine_window_closed(window: i32) {
+    crate::window_closed(Window(window));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn arbalete_engine_page_opened(window: i32, page: i32) {
+    crate::page_opened(Window(window), Page(page));
+}
+
+/// # Safety
+/// `title` is a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn arbalete_engine_page_title_changed(page: i32, title: *const c_char) {
+    crate::title_changed(Page(page), unsafe { text(title) });
+}
+
+/// # Safety
+/// `url` is a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn arbalete_engine_page_url_changed(page: i32, url: *const c_char) {
+    crate::url_changed(Page(page), unsafe { text(url) });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn arbalete_engine_page_closed(page: i32) {
+    crate::page_closed(Page(page));
+}

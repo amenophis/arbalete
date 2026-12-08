@@ -1,3 +1,7 @@
+// The native interface (app/build.rs) is linked through the package's library: Cargo gives
+// it, not the binaries, the build script's libraries.
+extern crate arbalete as _;
+
 mod command;
 mod downloads;
 mod engine;

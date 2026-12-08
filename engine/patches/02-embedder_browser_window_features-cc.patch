@@ -1,0 +1,38 @@
+--- a/chrome/browser/ui/browser_window/internal/embedder_browser_window_features.cc
++++ b/chrome/browser/ui/browser_window/internal/embedder_browser_window_features.cc
+@@ -6,11 +6,13 @@
+ 
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++#include "arbalete/browser/arbalete_window.h"
+ 
+ DEFINE_USER_DATA(EmbedderBrowserWindowFeatures);
+ 
+ EmbedderBrowserWindowFeatures::EmbedderBrowserWindowFeatures(
+-    BrowserWindowInterface* browser) {}
++    BrowserWindowInterface* browser)
++    : browser_(browser) {}
+ 
+ EmbedderBrowserWindowFeatures::~EmbedderBrowserWindowFeatures() = default;
+ 
+@@ -21,7 +23,7 @@
+ }
+ 
+ void EmbedderBrowserWindowFeatures::Init(BrowserWindowInterface* browser) {
+-  // Embedder implementation goes here.
++  arbalete::InitWindow(browser);
+ }
+ 
+ void EmbedderBrowserWindowFeatures::InitPostWindowConstruction(
+@@ -31,9 +33,9 @@
+ 
+ void EmbedderBrowserWindowFeatures::InitPostBrowserViewConstruction(
+     BrowserView* browser_view) {
+-  // Embedder implementation goes here.
++  arbalete::AttachToBrowserView(browser_view);
+ }
+ 
+ void EmbedderBrowserWindowFeatures::TearDownPreBrowserWindowDestruction() {
+-  // Embedder implementation goes here.
++  arbalete::DetachFromWindow(browser_);
+ }

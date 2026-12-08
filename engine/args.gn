@@ -1,0 +1,12 @@
+# Chromium's build settings for Arbalete (engine/build.sh), with the proprietary codecs as in
+# amenophis/cef-builds (decision 0020, section 3).
+is_debug = false
+is_component_build = false
+symbol_level = 0
+blink_symbol_level = 0
+v8_symbol_level = 0
+# On by default outside official builds; they slow the browser down.
+dcheck_always_on = false
+target_cpu = "arm64"
+proprietary_codecs = true
+ffmpeg_branding = "Chrome"
