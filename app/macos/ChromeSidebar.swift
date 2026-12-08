@@ -3,8 +3,8 @@ import SwiftUI
 
 // The interface of a window on the //chrome engine (decision 0020, step 4): the CEF build's
 // sidebar, SidebarView, over the column Chrome keeps for its vertical tabs, and its Command Bar
-// above the page, with their events and commands (app/src/chrome/ui.rs). The rest of the
-// window's interface (MainWindow, Panes) is not ported.
+// and permission prompt above the page, with their events and commands (app/src/chrome/ui.rs).
+// The rest of the window's interface (MainWindow, Panes) is not ported.
 
 /// A window's interface.
 @MainActor private struct ChromeWindow {
@@ -12,6 +12,7 @@ import SwiftUI
     /// The view Chromium keeps over the column for the sidebar.
     let column: NSView
     let commandBar: CommandBar
+    let permissionPrompt: PermissionPrompt
     /// The panels above the page, by name, like "overlay", the Command Bar's.
     let surfaces: [String: Surface]
     /// Holds the panels, over the window: beside Chrome's content view rather than in it, whose
@@ -19,7 +20,8 @@ import SwiftUI
     let layer: NSView
     /// Closes the Command Bar on a click out of it.
     let clicks: Any?
-    /// Places the Command Bar again as the window or its sidebar changes size.
+    /// Places the Command Bar and the permission prompt again as the window or its sidebar
+    /// changes size.
     let resizes: [NSObjectProtocol]
 
     func close() {
@@ -66,6 +68,9 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
         overlays[ObjectIdentifier(host)] = { [weak layer] in layer }
         let bar = CommandBar(app: model)
         let overlay = commandBarSurface(for: bar, in: host)
+        let permission = PermissionPrompt(app: model)
+        let permissionSurface = Surface(in: host, radius: 14) { PermissionView(prompt: permission) }
+        permissionSurface.pops = true
         let clicks = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) {
             [weak host, weak overlay, weak bar] event in
             if let host, let overlay, let bar { closeCommandBar(bar, overlay, host, event) }
@@ -76,11 +81,16 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
             (NSView.frameDidChangeNotification, parent),
         ].map { name, object in
             NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) {
-                [weak bar] _ in MainActor.assumeIsolated { bar?.placeAgain() }
+                [weak bar, weak permission] _ in
+                MainActor.assumeIsolated {
+                    bar?.placeAgain()
+                    permission?.placeAgain()
+                }
             }
         }
         chromeWindows[window] = ChromeWindow(
-            model: model, column: parent, commandBar: bar, surfaces: ["overlay": overlay],
+            model: model, column: parent, commandBar: bar, permissionPrompt: permission,
+            surfaces: ["overlay": overlay, "permission": permissionSurface],
             layer: layer, clicks: clicks, resizes: resizes)
         model.run("ready")
     }
@@ -100,6 +110,7 @@ public func chromeEvent(
         switch surface {
         case "sidebar": open.model.handle(name, detail)
         case "overlay": open.commandBar.handle(name, detail)
+        case "permission": open.permissionPrompt.handle(name, detail)
         default: break
         }
     }

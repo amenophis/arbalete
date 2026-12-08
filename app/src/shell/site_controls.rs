@@ -122,7 +122,7 @@ fn site_permissions(url: &str) -> Vec<serde_json::Value> {
     let Some(page) = content() else {
         return Vec::new();
     };
-    permissions::remembered()
+    remembered()
         .into_iter()
         .filter_map(|permission| {
             let decision = page.decision(Some(url), permission)?;
@@ -147,7 +147,7 @@ pub(super) fn set_site_permissions(permission: Option<u32>, decision: Decision) 
     let (Some(page), Some(url)) = (content(), selected_url()) else {
         return;
     };
-    let kept = permissions::remembered()
+    let kept = remembered()
         .into_iter()
         .filter(|kept| permission.is_none_or(|id| Permission::from_id(id) == Some(*kept)));
     for kept in kept {
@@ -359,4 +359,12 @@ fn remove_extension_popup(browser: i32, view: usize) {
     }
     #[cfg(target_os = "macos")]
     crate::native::extension_popup_closed(view as *mut std::ffi::c_void);
+}
+
+/// What a site may have been allowed or blocked: every permission Chromium keeps a decision for.
+fn remembered() -> Vec<Permission> {
+    Permission::all()
+        .into_iter()
+        .filter(|permission| permission.remembered())
+        .collect()
 }

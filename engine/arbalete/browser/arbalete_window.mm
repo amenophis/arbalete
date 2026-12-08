@@ -29,9 +29,6 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "chrome/app/chrome_command_ids.h"
-#include "components/download/public/common/download_item.h"
-#include "content/public/browser/download_item_utils.h"
-#include "content/public/browser/download_manager.h"
 #include "chrome/browser/extensions/extension_action_runner.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/extensions/extension_view_host.h"
@@ -49,17 +46,25 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
-#include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/extensions/extension_popup.h"
+#include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/tab_strip_region_view.h"
 #include "chrome/common/pref_names.h"
+#include "components/download/public/common/download_item.h"
 #include "components/favicon/content/content_favicon_driver.h"
 #include "components/favicon/core/favicon_driver_observer.h"
+#include "components/permissions/permission_prompt.h"
+#include "components/permissions/permission_request.h"
+#include "components/permissions/permission_request_manager.h"
+#include "components/permissions/request_type.h"
+#include "components/permissions/resolvers/permission_prompt_options.h"
 #include "components/prefs/pref_service.h"
 #include "components/sessions/core/serialized_navigation_entry.h"
 #include "components/sessions/core/serialized_user_agent_override.h"
 #include "components/signin/public/base/signin_pref_names.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/download_item_utils.h"
+#include "content/public/browser/download_manager.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/reload_type.h"
@@ -75,8 +80,8 @@
 #include "ui/base/page_transition_types.h"
 #include "ui/gfx/image/image.h"
 #include "ui/views/focus/focus_manager.h"
-#include "ui/views/view_class_properties.h"
 #include "ui/views/view.h"
+#include "ui/views/view_class_properties.h"
 #include "ui/views/view_observer.h"
 #include "ui/views/widget/widget.h"
 
@@ -100,6 +105,8 @@ struct App {
   decltype(&arbalete_engine_page_closed) page_closed;
   decltype(&arbalete_engine_extension_actions) extension_actions;
   decltype(&arbalete_engine_download_updated) download_updated;
+  decltype(&arbalete_engine_permission_asked) permission_asked;
+  decltype(&arbalete_engine_permission_gone) permission_gone;
 };
 
 // The app, loaded rather than linked, as Chromium links its own Rust standard library: from the
@@ -136,7 +143,9 @@ const App* GetApp() {
         !find(app->page_favicon, "arbalete_engine_page_favicon") ||
         !find(app->page_closed, "arbalete_engine_page_closed") ||
         !find(app->extension_actions, "arbalete_engine_extension_actions") ||
-        !find(app->download_updated, "arbalete_engine_download_updated")) {
+        !find(app->download_updated, "arbalete_engine_download_updated") ||
+        !find(app->permission_asked, "arbalete_engine_permission_asked") ||
+        !find(app->permission_gone, "arbalete_engine_permission_gone")) {
       LOG(ERROR) << "Arbalete: " << path << " is not the app this Chromium takes";
       delete app;
       return nullptr;
@@ -159,6 +168,93 @@ tabs::TabInterface* TabOf(int32_t page) {
   return tabs::TabHandle(page).Get();
 }
 
+// The app's permission prompt, in place of Chrome's bubble, which would hang from the location
+// bar the window hides (app/src/chrome/permission_prompt.rs). Chrome destroys it as its tab hides
+// and makes it again as the tab shows, so the app shows the prompts of the tabs its windows show.
+class Prompt : public permissions::PermissionPrompt {
+ public:
+  static std::unique_ptr<PermissionPrompt> Create(content::WebContents* contents,
+                                                  Delegate* delegate) {
+    return std::make_unique<Prompt>(contents, delegate);
+  }
+
+  Prompt(content::WebContents* contents, Delegate* delegate)
+      : delegate_(delegate) {
+    static uint32_t next = 0;
+    id_ = ++next;
+    All()[id_] = this;
+    // Chromium's own names for what is asked, like "camera_stream".
+    std::string asks;
+    for (const auto& request : delegate->Requests()) {
+      const char* key =
+          permissions::PermissionKeyForRequestType(request->request_type());
+      // One with no name, which the app turns down.
+      key = key ? key : "unknown";
+      asks += asks.empty() ? key : std::string(",") + key;
+    }
+    GetApp()->permission_asked(IdOf(contents), id_,
+                               std::string(delegate->GetRequestingOrigin().host()).c_str(),
+                               asks.c_str());
+  }
+
+  ~Prompt() override {
+    All().erase(id_);
+    GetApp()->permission_gone(id_);
+  }
+
+  // Gives the site the user's answer, which destroys the prompt.
+  static void Answer(uint32_t id, bool allow) {
+    auto prompt = All().find(id);
+    if (prompt == All().end()) {
+      return;
+    }
+    Delegate* delegate = prompt->second->delegate_;
+    if (!allow) {
+      delegate->Deny(std::monostate());
+      return;
+    }
+    // A location request with options takes the accuracy Chrome offers first.
+    if (delegate->Requests()[0]->GetContentSettingsType() ==
+        ContentSettingsType::GEOLOCATION_WITH_OPTIONS) {
+      delegate->Accept(GeolocationPromptOptions{
+          delegate->GetInitialGeolocationAccuracySelection()});
+    } else {
+      delegate->Accept(std::monostate());
+    }
+  }
+
+  // permissions::PermissionPrompt:
+  bool UpdateAnchor() override { return true; }
+  TabSwitchingBehavior GetTabSwitchingBehavior() override {
+    return kDestroyPromptButKeepRequestPending;
+  }
+  permissions::PermissionPromptDisposition GetPromptDisposition()
+      const override {
+    return permissions::PermissionPromptDisposition::ANCHORED_BUBBLE;
+  }
+  bool IsAskPrompt() const override { return true; }
+  std::optional<gfx::Rect> GetViewBoundsInScreen() const override {
+    return std::nullopt;
+  }
+  std::vector<permissions::ElementAnchoredBubbleVariant> GetPromptVariants()
+      const override {
+    return {};
+  }
+  std::optional<permissions::feature_params::PermissionElementPromptPosition>
+  GetPromptPosition() const override {
+    return std::nullopt;
+  }
+
+ private:
+  static std::map<uint32_t, Prompt*>& All() {
+    static base::NoDestructor<std::map<uint32_t, Prompt*>> all;
+    return *all;
+  }
+
+  const raw_ptr<Delegate> delegate_;
+  uint32_t id_;
+};
+
 // What a tab's page tells the app, for as long as the page lives. A tab keeps its id when
 // Chrome discards its page for a new one.
 class PageObserver : public content::WebContentsObserver,
@@ -174,6 +270,12 @@ class PageObserver : public content::WebContentsObserver,
       : content::WebContentsObserver(contents),
         content::WebContentsUserData<PageObserver>(*contents),
         id_(IdOf(contents)) {
+    if (auto* manager =
+            permissions::PermissionRequestManager::FromWebContents(contents)) {
+      // Chrome's hook for tests is the one way to put another prompt in, without a patch.
+      manager->set_view_factory_for_testing(
+          base::BindRepeating(&Prompt::Create));
+    }
     if (auto* driver =
             favicon::ContentFaviconDriver::FromWebContents(contents)) {
       favicon_observation_.Observe(driver);
@@ -796,10 +898,15 @@ void CancelDownload(uint32_t download) {
   Downloads::Cancel(download);
 }
 
+void AnswerPermission(uint32_t prompt, bool allow) {
+  Prompt::Answer(prompt, allow);
+}
+
 constexpr ArbaleteEngine kEngine = {
     &OpenPage,    &Post,     &RunExtensionAction, &ActivatePage, &ClosePage,
     &ArrangePages, &RestorePage, &GoPage,         &PageCanGo,    &ReloadPage,
-    &StopPage,    &LoadPage, &FocusPage,          &MovePage,     &CancelDownload};
+    &StopPage,    &LoadPage, &FocusPage,          &MovePage,     &CancelDownload,
+    &AnswerPermission};
 
 // Waits for the browser view to be in its window, which Chrome makes once the view exists.
 class Pending : public views::ViewObserver {

@@ -208,6 +208,11 @@ fn load_session() -> store::Session {
     }
 }
 
+/// The window `page`'s tab is in.
+pub fn window_of(page: Page) -> Option<Window> {
+    with(|app| app.located.get(&page).copied())
+}
+
 /// The windows the app drives.
 pub fn windows() -> Vec<Window> {
     with(|app| app.open.iter().map(|shown| shown.window).collect())
@@ -228,6 +233,7 @@ pub fn download_profile(page: Option<Page>) -> ProfileId {
 }
 
 pub fn window_closed(window: Window) {
+    crate::permission_prompt::closed(window);
     if !with(|app| app.drives(window)) {
         return;
     }
@@ -446,6 +452,7 @@ pub fn command(window: Window, command: Command) {
             | Command::WindowColors { .. }
             | Command::OverlayHeight(_)
             | Command::MenuTargets { .. }
+            | Command::PermissionPromptHeight(_)
     );
     let driven = with_mut(|app| {
         let driven = app.view(window);
@@ -475,8 +482,11 @@ pub fn command(window: Window, command: Command) {
         Command::Ready => {
             send_state();
             crate::downloads_ui::send(window);
+            crate::permission_prompt::sync(window);
         }
         Command::Download(action, id) => crate::downloads_ui::command(action, id),
+        Command::AnswerPermission(id, allow) => crate::permission_prompt::answer(id, allow),
+        Command::PermissionPromptHeight(height) => crate::permission_prompt::height(window, height),
         Command::ShowDownloads => ui::send(window, "arbalete:show-downloads", "null"),
         Command::Select(tab) => update(|app| app.select(tab)),
         Command::NextTab => update(|app| {
