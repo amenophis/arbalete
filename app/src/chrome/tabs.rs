@@ -357,6 +357,19 @@ pub fn take_little(page: Page, url: &str, title: &str, space: Option<SpaceId>) -
     OPENING.take().is_none()
 }
 
+/// The window to show a link from `page` in Peek: one clicked with ⇧ (`shift`) from any page of
+/// the app's windows, or else one from a pinned tab or a favorite, as Arc's.
+pub fn peek_window(page: Page, shift: bool) -> Option<Window> {
+    with(|app| {
+        let window = *app.located.get(&page)?;
+        let anchored = app
+            .tabs
+            .get(&page)
+            .is_some_and(|&tab| app.sidebar.is_pinned(tab) || app.sidebar.is_favorite(tab));
+        (shift || anchored).then_some(window)
+    })
+}
+
 /// The window the user acts in, or else the first the app drives.
 pub fn focused_window() -> Option<Window> {
     with(|app| {
@@ -560,7 +573,12 @@ pub fn window_command(window: Window, name: &str) -> bool {
     if !with(|app| app.drives(window)) {
         return false;
     }
-    match serde_json::from_value(json!({ "name": name })) {
+    // Chrome's key for opening a file keeps Peek's page in a tab.
+    let command = match name {
+        "keep-peek" => Ok(Command::KeepPeek { split: false }),
+        _ => serde_json::from_value(json!({ "name": name })),
+    };
+    match command {
         Ok(command) => engine::post(move || self::command(window, command)),
         Err(error) => eprintln!("unknown command {name}: {error}"),
     }
@@ -612,6 +630,19 @@ pub fn command(window: Window, command: Command) {
         Command::AnswerPermission(id, allow) => crate::permission_prompt::answer(id, allow),
         Command::PermissionPromptHeight(height) => crate::permission_prompt::height(window, height),
         Command::ShowDownloads => ui::send(window, "arbalete:show-downloads", "null"),
+        Command::Peek(_) | Command::ClosePeek | Command::PeekPage(_) => {
+            crate::peek::command(window, command);
+        }
+        Command::KeepPeek { split } => {
+            if let Some(url) = crate::peek::take(window) {
+                let open = if split {
+                    Command::OpenInSplit(url)
+                } else {
+                    Command::Open(url)
+                };
+                self::command(window, open);
+            }
+        }
         Command::Select(tab) => update(|app| app.select(tab)),
         Command::NextTab => update(|app| {
             let space = app.sidebar.displayed().id;

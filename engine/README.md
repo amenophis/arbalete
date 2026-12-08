@@ -11,12 +11,14 @@ and this engine is built beside it.
   - `app.h`: the C interface between Chromium and the Rust app. `app/src/engine_chrome` is its Rust
     side.
   - `browser/arbalete_window.*`: Arbalete in Chrome's window. It loads the app, gives it each
-    window's sidebar view, each popup window's bar view (Little Arbalete) and the pages' changes,
+    window's sidebar view, each popup window's bar view (Little Arbalete), Peek's page and the pages' changes,
     and runs what the app asks.
 - `patches/`: the changes to Chromium's own files, kept as few as possible. The
   `EmbedderBrowserWindowFeatures` hooks are Chromium's extension point for embedders (01–03);
   `browser_view.cc` hides the toolbar (04); `multi_contents_view.cc` gives the active page its place
-  in a split of up to four pages (05).
+  in a split of up to four pages (05); `browser_web_contents_delegate.cc` and
+  `chrome_content_browser_client.cc` show a link clicked with ⇧, and one from a pinned tab or a
+  favorite to another site, in Peek (06, 07).
 - `args.gn`: the build settings, with the proprietary codecs.
 - `build.sh`: fetches the tag, applies the engine and builds `chrome`.
 - `sign.sh`: signs the app built, as Arbalete's releases are signed today (decision 0006).

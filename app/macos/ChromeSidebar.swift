@@ -13,6 +13,9 @@ import SwiftUI
     let column: NSView
     let commandBar: CommandBar
     let permissionPrompt: PermissionPrompt
+    /// Peek's card, bar and controls around the engine's page, and the room faded behind it.
+    let peek: PeekChrome
+    let scrim: Scrim
     /// The panels above the page, by name, like "overlay", the Command Bar's.
     let surfaces: [String: Surface]
     /// Holds the panels, over the window: beside Chrome's content view rather than in it, whose
@@ -29,6 +32,7 @@ import SwiftUI
         if let clicks { NSEvent.removeMonitor(clicks) }
         resizes.forEach(NotificationCenter.default.removeObserver)
         surfaces.values.forEach { $0.close() }
+        peek.close()
         layer.removeFromSuperview()
     }
 }
@@ -90,12 +94,75 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
         }
         chromeWindows[window] = ChromeWindow(
             model: model, column: parent, commandBar: bar, permissionPrompt: permission,
+            peek: PeekChrome(in: host, model: model, pageUnder: true), scrim: Scrim(),
             surfaces: ["overlay": overlay, "permission": permissionSurface],
             layer: layer, clicks: clicks, resizes: resizes)
         // ⌥⌘N asks the app, which knows the search engine, for the Command Bar opening a Little
         // Arbalete window.
         chromeNewLittle = { chromeWindows.values.first?.model.run("new-little") }
         model.run("ready")
+    }
+}
+
+/// Fades the room behind Peek's card, but the card, where the engine shows Peek's page.
+@MainActor final class Scrim: NSView {
+    private let shape = CAShapeLayer()
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        shape.fillRule = .evenOdd
+        layer?.addSublayer(shape)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    /// Fades `layer` right of `left`, but `card`; or goes, without a card.
+    func show(_ card: NSRect?, left: CGFloat, in layer: NSView) {
+        guard let card else { return removeFromSuperview() }
+        if superview !== layer { layer.addSubview(self, positioned: .above, relativeTo: nil) }
+        frame = layer.bounds
+        shape.frame = bounds
+        let path = CGMutablePath()
+        path.addRect(NSRect(x: left, y: 0, width: max(0, bounds.width - left), height: bounds.height))
+        path.addRoundedRect(in: card, cornerWidth: 10, cornerHeight: 10)
+        shape.path = path
+        // Like the CEF build's page faded back over the window's background.
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            shape.fillColor = NSColor.windowBackgroundColor.withAlphaComponent(0.7).cgColor
+        }
+    }
+}
+
+/// Shows Peek's card in the window `window` at a frame in its points from its top left corner,
+/// around the engine's page, the room behind it faded; or takes them away.
+@_cdecl("arbalete_ui_chrome_peek")
+public func chromePeek(
+    _ window: Int32, _ shown: Bool, _ x: Double, _ y: Double, _ width: Double, _ height: Double
+) {
+    MainActor.assumeIsolated {
+        guard let open = chromeWindows[window] else { return }
+        let card = shown ? NSRect(x: x, y: y, width: width, height: height) : nil
+        open.scrim.show(card, left: open.column.isHidden ? 0 : open.column.frame.width, in: open.layer)
+        open.peek.place(card)
+    }
+}
+
+/// Gives Peek's bar in the window `window` its page's address and state.
+@_cdecl("arbalete_ui_chrome_peek_bar")
+public func chromePeekBar(
+    _ window: Int32, _ url: UnsafePointer<CChar>, _ back: Bool, _ forward: Bool, _ loading: Bool
+) {
+    let url = String(cString: url)
+    MainActor.assumeIsolated {
+        guard let page = chromeWindows[window]?.peek.state else { return }
+        if page.url != url { page.url = url }
+        if page.back != back { page.back = back }
+        if page.forward != forward { page.forward = forward }
+        if page.loading != loading { page.loading = loading }
     }
 }
 

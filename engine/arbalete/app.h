@@ -72,6 +72,13 @@ typedef struct {
   // Opens a Little Arbalete window on `url`, in the window's profile: Chrome's popup window,
   // which then reports it opened.
   void (*open_little)(int32_t window, const char* url);
+  // Shows `url` in Peek over the window, in its profile, in place of what Peek showed: a page of
+  // its own, outside the window's tabs, which then reports where its card shows.
+  void (*open_peek)(int32_t window, const char* url);
+  // Closes the window's Peek and its page, which then reports it went.
+  void (*close_peek)(int32_t window);
+  // Moves Peek's page back (0) or forward (1), reloads it (2) or stops it (3).
+  void (*peek_page)(int32_t window, int32_t action);
 } ArbaleteEngine;
 
 // What Chromium calls in the app.
@@ -146,6 +153,28 @@ void arbalete_engine_little_changed(int32_t window,
                                     const char* url,
                                     const char* title);
 void arbalete_engine_little_closed(int32_t window);
+
+// The window's Peek shows its card at `x`, `y`, `width` and `height`, in the window's points from
+// its top left corner, its page below a bar 32 points tall that the app draws: as it opens and as
+// the window changes size. It went, with `shown` false, closed by the app or by its page. Chrome's
+// keys for closing a tab and opening a file ask for "close-peek" and "keep-peek" while it shows
+// (arbalete_engine_window_command).
+void arbalete_engine_peek_placed(int32_t window,
+                                 bool shown,
+                                 double x,
+                                 double y,
+                                 double width,
+                                 double height);
+// Peek's page is at `url`, and can go back, forward, and loads: at each change.
+void arbalete_engine_peek_changed(int32_t window,
+                                  const char* url,
+                                  bool back,
+                                  bool forward,
+                                  bool loading);
+// The page opens `url`, a web address: a link clicked with ⇧ (`shift`), which Chrome would open
+// in a new window, or else a link the user follows to another site. True if the app shows it in
+// Peek instead, and the page then does not go.
+bool arbalete_engine_peek_link(int32_t page, const char* url, bool shift);
 
 // The extensions with an action in the window's profile, each by its id and name.
 void arbalete_engine_extension_actions(int32_t window,
