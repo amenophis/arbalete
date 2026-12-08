@@ -622,3 +622,11 @@ sidebar. At startup only the selected tab requests its page, the extension sees 
 switching to a Space loads its tab in place, and a relaunch restores the saved session, a tab an
 extension opened included. Not driven yet: windows after the first, closing from the sidebar's button (shown on hover only,
 not reached in a hidden copy), dragging, the menus, back, forward and reload, and the Command Bar.
+
+## 12. Everyday browsing (step 4)
+
+What a day of browsing asks of the window, beyond driving its tabs from the sidebar, with no new patch:
+
+- **Discards Chrome or an extension starts** reach the model: the sidebar shows the tab as not loaded.
+  `WasDiscarded` reports both kinds, a discard in place and, on macOS, one that replaces the tab's
+  contents, to the new contents' observer. `page_discarded` is the interface's call.
