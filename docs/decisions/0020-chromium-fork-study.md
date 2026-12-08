@@ -732,3 +732,34 @@ and so is ⌥⌘N, which opens it from any app as the settings say.
 Not ported yet: opening the page again in another profile, the extensions' menu, ⌥⌘N while the app has
 no window, and the setting for ⌥⌘N, read once at launch. A link that comes as Chrome launches, before
 its first window, still opens in a tab, Chrome's way.
+
+## 17. Peek (step 4)
+
+Peek shows a link over the window in a card, as Arc's does. Its page is not a tab: the engine makes it, a `WebContents` of the window's profile outside
+the tab strip, which the extensions and Chrome's session do not see, and hosts it in a web view of its own
+over the room, as section 15's pages beside the active one (`open_peek`, `close_peek`, and `peek_page` for
+its bar's back, forward, reload and stop). The engine places the card, 80% of the room's width, centered,
+12 points from the window's top and bottom, and tells the app where (`peek_placed`) and what its page shows
+(`peek_changed`). The app draws the CEF build's card, its bar and controls over it, with a hole where the
+page shows, and the room behind it faded. Its controls close it, or open its address in a tab or a split, and
+Chrome's keys for closing a tab and opening a file do the first two while it shows. What the page opens
+elsewhere, its popups among them, opens as a tab's would, from the window. Peek goes as another page shows,
+and it destroys its page later than it goes, as a key that shows another tab runs within the page's call.
+
+A page opens Peek two ways, as in the CEF build, and each takes a patch, as Chrome has no hook for either:
+
+- `06-browser_web_contents_delegate-cc.patch`: a link clicked with ⇧, which Chrome opens in a new window.
+  `BrowserWebContentsDelegate::OpenURLFromTab` is where every tab's link to a new window goes, and its
+  popup blocker and navigation follow at once, so `arbalete::OpenInPeek` is asked first. It takes only the
+  page's own links: the context menu's "Open Link in New Window", which the browser starts, stays Chrome's.
+- `07-chrome_content_browser_client-cc.patch`: a link the user follows from a pinned tab or a favorite to
+  another origin, as in the CEF build, which the tab does not follow; not a move back or forward in its
+  history. Only a navigation throttle can cancel a navigation before it starts, and Chrome makes the throttles of every navigation in
+  `ChromeContentBrowserClient::CreateThrottlesForNavigation`, which adds `arbalete::AddThrottles`'s.
+
+The engine asks the app (`peek_link`), which knows the pinned tabs and favorites, and shows the link in Peek.
+
+Not ported yet: the card growing from the link, its bar's color from the page, an Easel or a Boost in Peek,
+and what Chrome's tab helpers give a tab, its permission prompts and JavaScript dialogs among them: Peek's
+page has none, so a site's request there is denied and its alerts do not show. Keeping its page opens its
+address again, without its history or state. A link clicked with ⇧ from an extension's popup still opens a window.
