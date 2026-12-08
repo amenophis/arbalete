@@ -13,7 +13,7 @@ class BrowserWindowInterface;
 namespace arbalete {
 
 // Whether Arbalete's interface replaces Chrome's in the window: in normal windows, not in
-// popups or apps' windows.
+// incognito ones, popups or apps' windows.
 bool IsArbaleteWindow(const BrowserWindowInterface* browser);
 
 // Before the window's views exist: starts the app with the first window, and makes Chrome lay

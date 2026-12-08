@@ -26,6 +26,7 @@ pub struct Engine {
     stop_page: unsafe extern "C" fn(page: i32),
     load_page: unsafe extern "C" fn(page: i32, url: *const c_char),
     focus_page: unsafe extern "C" fn(page: i32),
+    move_page: unsafe extern "C" fn(page: i32, window: i32),
 }
 
 static ENGINE: OnceLock<&'static Engine> = OnceLock::new();
@@ -85,6 +86,12 @@ pub fn arrange_pages(window: Window, pages: &[Page], pinned: usize) {
     let count = i32::try_from(ids.len()).unwrap_or(i32::MAX);
     let pinned = i32::try_from(pinned).unwrap_or(i32::MAX);
     unsafe { (engine().arrange_pages)(window.0, ids.as_ptr(), count, pinned) };
+}
+
+/// Moves the page's tab to the end of `window`'s tabs, its active tab if it was its own window's:
+/// the page then reports it opened there.
+pub fn move_page(page: Page, window: Window) {
+    unsafe { (engine().move_page)(page.0, window.0) };
 }
 
 impl Page {

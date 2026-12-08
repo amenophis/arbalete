@@ -1,17 +1,19 @@
 //! Tabs and Spaces on //chrome (decision 0020, step 4). The model, core's sidebar, drives the tabs
-//! of the window's tab strip: each of its tabs with a page is a tab there, the selected one
-//! active, favorites and pinned tabs pinned. What the tab strip does on its own comes back to the
-//! model: titles, addresses, icons and loading, the tabs pages and extensions open or close, the
-//! tab they activate.
+//! of the windows' tab strips: each of its tabs with a page is a tab there, the selected one
+//! active, favorites and pinned tabs pinned. What the tab strips do on their own comes back to
+//! the model: titles, addresses, icons and loading, the tabs pages and extensions open or close,
+//! the tab they activate.
 //!
-//! Every tab of the model is a tab there: one whose page is not loaded, as after a relaunch, is
-//! a discarded tab (decision 0004), which extensions see as such and showing loads. A tab Chrome
-//! or an extension discards shows as not loaded too. The session
-//! is saved soon after each change, in `ARBALETE_DATA_DIR` only.
+//! Each window shows its own view of the model, as in the CEF build: its displayed Space and
+//! each Space's selected tab. The window the user acts in, through its sidebar or its keys,
+//! takes the page it shows from another window. Every tab of the model is a tab in one window: the
+//! first window holds those no window shows, a tab whose page is not loaded, as after a relaunch,
+//! being a discarded tab (decision 0004), which extensions see as such and showing loads. A tab
+//! Chrome or an extension discards shows as not loaded too. The session, with the view of the
+//! window that had the focus, is saved soon after each change, in `ARBALETE_DATA_DIR` only.
 //!
-//! The window that opens first holds the model's tabs; the others are not driven yet. Every
-//! change is applied once the current work is done (`changed`), never while Chromium is calling
-//! the app: what the app asks Chromium calls it back at once.
+//! Every change is applied once the current work is done (`changed`), never while Chromium is
+//! calling the app: what the app asks Chromium calls it back at once.
 
 use crate::command::Command;
 use crate::engine::{self, ExtensionAction, Page, Window};
@@ -20,7 +22,7 @@ use crate::overlay::{self, Overlay};
 use crate::sidebar_state::{Tree, favicon_url};
 use crate::ui;
 use arbalete_core::favicon;
-use arbalete_core::sidebar::{Error, NodeId, NodeKind, ProfileId, Sidebar, SpaceId, Tab};
+use arbalete_core::sidebar::{Error, NodeId, NodeKind, ProfileId, Sidebar, SpaceId, Tab, View};
 use arbalete_core::store;
 use serde_json::json;
 use std::cell::{Cell, RefCell};
@@ -34,8 +36,16 @@ struct App {
     /// What the session keeps of the CEF build's windows, which this one does not show yet.
     place: Option<store::Place>,
     windows: Vec<store::Window>,
-    /// The window holding the model's tabs.
-    window: Option<Window>,
+    /// The windows the app drives, in the order they opened: the first holds the tabs no window
+    /// shows.
+    open: Vec<Shown>,
+    /// The window whose view the sidebar, `front` and `overlay` hold.
+    viewing: Option<Window>,
+    /// The window the user acts in, through its sidebar or its keys, the last one opened at
+    /// first: it takes the page it shows from another window.
+    focused: Option<Window>,
+    /// Each page's window.
+    located: HashMap<Page, Window>,
     /// Each tab's page, while it has one, and each such page's tab.
     pages: HashMap<NodeId, Page>,
     tabs: HashMap<Page, NodeId>,
@@ -46,13 +56,21 @@ struct App {
     /// past a blank one, and a blank one shows while the displayed Space shows no tab, since
     /// Chrome keeps a tab active in a window and closes the window with its last tab.
     strays: HashMap<Page, String>,
-    /// The tab strip's active page, when it is one of the strays.
+    /// The viewed window's active page, when it is one of the strays.
     front: Option<Page>,
     /// Pages to close: their tabs no longer have one.
     closing: Vec<Page>,
     loading: HashSet<Page>,
     extensions: Vec<ExtensionAction>,
-    /// The Command Bar, while it shows.
+    /// The viewed window's Command Bar, while it shows.
+    overlay: Option<Overlay>,
+}
+
+/// A window the app drives, and what it shows while another one has the focus.
+struct Shown {
+    window: Window,
+    view: View,
+    front: Option<Page>,
     overlay: Option<Overlay>,
 }
 
@@ -115,6 +133,8 @@ fn save() {
     let Some(dir) = data_dir().filter(|_| LOADED.get()) else {
         return;
     };
+    // The focused window's view.
+    with_mut(|app| app.focused.is_some_and(|window| app.view(window)));
     let session = with(|app| store::Session {
         sidebar: app.sidebar.clone(),
         place: app.place.clone(),
@@ -138,9 +158,6 @@ pub fn profile_dir(profile: ProfileId) -> Option<PathBuf> {
 }
 
 pub fn window_opened(window: Window, sidebar: *mut c_void) {
-    if with(|app| app.window.is_some()) {
-        return;
-    }
     if !LOADED.replace(true) {
         let session = load_session();
         with_mut(|app| {
@@ -149,8 +166,28 @@ pub fn window_opened(window: Window, sidebar: *mut c_void) {
             app.windows = session.windows;
         });
     }
-    with_mut(|app| app.window = Some(window));
+    // Like the CEF build's, another window shows the displayed Space without a tab, on the
+    // Command Bar.
+    let first = with_mut(|app| {
+        let view = if app.open.is_empty() {
+            app.sidebar.view()
+        } else {
+            app.sidebar.new_window_view()
+        };
+        app.open.push(Shown {
+            window,
+            view,
+            front: None,
+            overlay: None,
+        });
+        app.view(window);
+        app.focused = Some(window);
+        app.open.len() == 1
+    });
     ui::attach(window, sidebar);
+    if !first {
+        show_overlay(window, false);
+    }
     changed();
 }
 
@@ -172,46 +209,74 @@ fn load_session() -> store::Session {
 }
 
 pub fn window_closed(window: Window) {
-    if with(|app| app.window != Some(window)) {
+    if !with(|app| app.drives(window)) {
         return;
     }
     ui::closed(window);
-    // The window's tabs closed with it untold: the session keeps them, as at quitting.
-    save();
+    // The window's tabs closed with it untold: the model keeps them, which the first window left
+    // then holds; the last window's, as at quitting, the session.
+    let last = with(|app| app.open.len() == 1);
+    if last {
+        with_mut(|app| app.view(window));
+        save();
+    }
     with_mut(|app| {
-        app.window = None;
-        app.pages.clear();
-        app.tabs.clear();
-        app.discarded.clear();
-        app.strays.clear();
-        app.front = None;
-        app.closing.clear();
-        app.loading.clear();
-        app.overlay = None;
+        app.open.retain(|shown| shown.window != window);
+        if app.viewing == Some(window) {
+            app.viewing = None;
+            app.front = None;
+            app.overlay = None;
+        }
+        let gone: Vec<Page> = app
+            .located
+            .iter()
+            .filter(|&(_, &w)| w == window)
+            .map(|(&page, _)| page)
+            .collect();
+        for page in gone {
+            app.forget(page);
+        }
+        // Until the user acts in a window, none takes a page from another.
+        if app.focused == Some(window) {
+            app.focused = None;
+        }
+        if let Some(next) = app.open.first().map(|shown| shown.window) {
+            app.view(next);
+        }
     });
+    if !last {
+        changed();
+    }
 }
 
 pub fn page_opened(window: Window, page: Page, _opener: Option<Page>) {
     let claimed = OPENING.take();
-    if with(|app| app.window != Some(window)) {
+    if !with(|app| app.drives(window)) {
         return;
     }
-    update(|app| match claimed {
-        Some(Opening::Tab(tab)) => {
-            app.pages.insert(tab, page);
-            app.tabs.insert(page, tab);
+    update(|app| {
+        // Moved from another window.
+        if app.located.insert(page, window).is_some() {
+            return;
         }
-        Some(Opening::Stray) | None => {
-            app.strays.insert(page, String::new());
+        match claimed {
+            Some(Opening::Tab(tab)) => {
+                app.pages.insert(tab, page);
+                app.tabs.insert(page, tab);
+            }
+            Some(Opening::Stray) | None => {
+                app.strays.insert(page, String::new());
+            }
         }
     });
 }
 
 pub fn page_activated(window: Window, page: Page) {
-    if with(|app| app.window != Some(window)) {
+    if !with(|app| app.drives(window)) {
         return;
     }
     update(|app| {
+        app.view(window);
         // Showing a discarded tab loads it.
         app.discarded.remove(&page);
         if app.strays.contains_key(&page) {
@@ -245,7 +310,11 @@ pub fn url_changed(page: Page, url: String) {
     update(|app| {
         if let Some(tab) = app.tab_mut(page) {
             tab.url = url;
-        } else if let Some(address) = app.strays.get_mut(&page) {
+        } else if app.strays.contains_key(&page) {
+            app.view_page(page);
+            let Some(address) = app.strays.get_mut(&page) else {
+                return;
+            };
             address.clone_from(&url);
             if !is_blank(&url) {
                 app.adopt(page, &url);
@@ -296,6 +365,8 @@ pub fn favicon_changed(page: Page, url: &str, png: &[u8]) {
 
 pub fn page_closed(page: Page) {
     update(|app| {
+        app.view_page(page);
+        app.located.remove(&page);
         app.loading.remove(&page);
         app.discarded.remove(&page);
         if app.strays.remove(&page).is_some() {
@@ -328,7 +399,7 @@ pub fn page_closed(page: Page) {
 
 pub fn extension_actions_changed(window: Window, actions: Vec<ExtensionAction>) {
     update(|app| {
-        if app.window == Some(window) {
+        if app.drives(window) {
             app.extensions = actions;
         }
     });
@@ -337,7 +408,7 @@ pub fn extension_actions_changed(window: Window, actions: Vec<ExtensionAction>) 
 /// What `window`'s keys ask, a command by its name (engine::Window's keys); false if the app
 /// does not drive the window.
 pub fn window_command(window: Window, name: &str) -> bool {
-    if with(|app| app.window != Some(window)) {
+    if !with(|app| app.drives(window)) {
         return false;
     }
     match serde_json::from_value(json!({ "name": name })) {
@@ -349,7 +420,22 @@ pub fn window_command(window: Window, name: &str) -> bool {
 
 /// What the interface asks, from `window`'s.
 pub fn command(window: Window, command: Command) {
-    if with(|app| app.window != Some(window)) {
+    // What the interface tells on its own is no sign of the user.
+    let user = !matches!(
+        command,
+        Command::Ready
+            | Command::WindowColors { .. }
+            | Command::OverlayHeight(_)
+            | Command::MenuTargets { .. }
+    );
+    let driven = with_mut(|app| {
+        let driven = app.view(window);
+        if driven && user {
+            app.focused = Some(window);
+        }
+        driven
+    });
+    if !driven {
         return;
     }
     // The user picks what shows: a stray in front no longer holds it.
@@ -529,9 +615,9 @@ pub fn command(window: Window, command: Command) {
     }
 }
 
-/// Runs the item picked in a menu of the window the app drives, once the menu is gone.
+/// Runs the item picked in a menu of the focused window, once the menu is gone.
 fn perform(action: Action) {
-    let Some(window) = with(|app| app.window) else {
+    let Some(window) = with(|app| app.focused) else {
         return;
     };
     let run = move |commands: Vec<Command>| {
@@ -584,6 +670,55 @@ fn hide_overlay(window: Window) {
 }
 
 impl App {
+    fn drives(&self, window: Window) -> bool {
+        self.open.iter().any(|shown| shown.window == window)
+    }
+
+    /// Makes the sidebar, `front` and `overlay` `window`'s, keeping those of the window they
+    /// were; false for a window the app does not drive.
+    fn view(&mut self, window: Window) -> bool {
+        if self.viewing == Some(window) {
+            return true;
+        }
+        let Some(index) = self.open.iter().position(|shown| shown.window == window) else {
+            return false;
+        };
+        let (view, front, overlay) = (self.sidebar.view(), self.front, self.overlay);
+        if let Some(shown) = self
+            .open
+            .iter_mut()
+            .find(|s| Some(s.window) == self.viewing)
+        {
+            shown.view = view;
+            shown.front = front;
+            shown.overlay = overlay;
+        }
+        let shown = &self.open[index];
+        self.sidebar.set_view(&shown.view);
+        self.front = shown.front;
+        self.overlay = shown.overlay;
+        self.viewing = Some(window);
+        true
+    }
+
+    /// Makes the sidebar the page's window's.
+    fn view_page(&mut self, page: Page) {
+        if let Some(&window) = self.located.get(&page) {
+            self.view(window);
+        }
+    }
+
+    /// Forgets a page its window took along as it closed.
+    fn forget(&mut self, page: Page) {
+        self.located.remove(&page);
+        self.discarded.remove(&page);
+        self.loading.remove(&page);
+        self.strays.remove(&page);
+        if let Some(tab) = self.tabs.remove(&page) {
+            self.pages.remove(&tab);
+        }
+    }
+
     /// The page the window shows: the displayed Space's selected tab's, or a stray in front.
     fn shown(&self) -> Option<Page> {
         let tab = self.sidebar.displayed().selected;
@@ -699,10 +834,13 @@ impl App {
         }
     }
 
-    /// The model's pages in sidebar order, and how many of them, first, are pinned.
-    fn order(&self) -> (Vec<Page>, usize) {
+    /// The model's pages in `window`, in sidebar order, and how many of them, first, are pinned.
+    fn order(&self, window: Window) -> (Vec<Page>, usize) {
         let (tabs, pinned) = self.tab_order();
-        let page = |tab: &NodeId| self.pages.get(tab).copied();
+        let page = |tab: &NodeId| {
+            let page = self.pages.get(tab).copied()?;
+            (self.located.get(&page) == Some(&window)).then_some(page)
+        };
         let count = tabs[..pinned].iter().filter_map(page).count();
         (tabs.iter().filter_map(page).collect(), count)
     }
@@ -771,13 +909,98 @@ fn restore(window: Window, tab: NodeId, url: &str, title: &str) -> Option<Page> 
     page
 }
 
-/// Makes the tab strip what the model says: the displayed Space's tab active, opening its page
-/// if it has none, every other tab there too, discarded, the pages of tabs gone closed, the tabs
-/// in sidebar order.
+/// Makes the tab strips what the model says: each window's view shown, its selected tab active,
+/// opening its page if it has none; every other tab in the first window, discarded; the pages of
+/// tabs gone closed; the tabs in sidebar order.
 fn sync() {
-    let Some(window) = with(|app| app.window) else {
+    // The focused window first, which takes the page it shows from another window.
+    let focused = with(|app| app.focused);
+    let windows: Vec<Window> = with(|app| {
+        let others = app.open.iter().map(|shown| shown.window);
+        focused
+            .into_iter()
+            .chain(others.filter(|&w| Some(w) != focused))
+            .collect()
+    });
+    let Some(first) = with(|app| app.open.first().map(|shown| shown.window)) else {
         return;
     };
+    let shown: Vec<Page> = windows
+        .iter()
+        .filter_map(|&window| {
+            with_mut(|app| app.view(window));
+            show(window, Some(window) == focused)
+        })
+        .collect();
+    with_mut(|app| app.view(focused.unwrap_or(first)));
+    // Every other tab of the model is a tab in the first window, not loaded until it shows.
+    let missing: Vec<(NodeId, String, String)> = with(|app| {
+        app.tab_order()
+            .0
+            .into_iter()
+            .filter(|tab| !app.pages.contains_key(tab))
+            .filter_map(|tab| match &app.sidebar.node(tab)?.kind {
+                NodeKind::Tab(node) => Some((tab, node.url.clone(), node.label().to_string())),
+                _ => None,
+            })
+            .collect()
+    });
+    for (tab, url, title) in missing {
+        if let Some(page) = restore(first, tab, &url, &title) {
+            with_mut(|app| app.discarded.insert(page));
+        }
+    }
+    // After the shown pages are active: closing the active one would activate another.
+    let closing = with_mut(|app| {
+        let gone: Vec<NodeId> = app
+            .pages
+            .keys()
+            .filter(|&&tab| app.sidebar.node(tab).is_none())
+            .copied()
+            .collect();
+        for tab in gone {
+            app.unload(tab);
+        }
+        let blank: Vec<Page> = app
+            .strays
+            .iter()
+            .filter(|&(page, url)| !shown.contains(page) && !url.is_empty() && is_blank(url))
+            .map(|(&page, _)| page)
+            .collect();
+        for page in &blank {
+            app.strays.remove(page);
+        }
+        let mut closing = std::mem::take(&mut app.closing);
+        closing.extend(blank);
+        closing
+    });
+    // Chrome closes a window with its last tab: one left without a page gets a blank one first.
+    let emptied: Vec<Window> = with(|app| {
+        app.open
+            .iter()
+            .map(|shown| shown.window)
+            .filter(|&window| {
+                app.located
+                    .iter()
+                    .all(|(page, &w)| w != window || closing.contains(page))
+            })
+            .collect()
+    });
+    for window in emptied {
+        open(window, Opening::Stray, "about:blank");
+    }
+    for page in closing {
+        engine::close_page(page);
+    }
+    for window in windows {
+        let (pages, pinned) = with(|app| app.order(window));
+        engine::arrange_pages(window, &pages, pinned);
+    }
+}
+
+/// Makes `window`, viewed, show its view: the selected tab's page active, opened if it has
+/// none, and taken from another window if `take`; or a stray. The page shown, if any.
+fn show(window: Window, take: bool) -> Option<Page> {
     // A page or an extension's new tab stays in front until it commits an address.
     let waiting = with(|app| {
         app.front
@@ -793,68 +1016,65 @@ fn sync() {
     });
     let shown = match selected {
         _ if waiting => None,
-        Some((_, Some(page), _)) => Some(page),
+        Some((_, Some(page), _)) if with(|app| app.located.get(&page) == Some(&window)) => {
+            Some(page)
+        }
+        Some((_, Some(page), _)) if take => {
+            take_page(page, window);
+            Some(page)
+        }
+        // Another window shows it.
+        Some((_, Some(_), _)) => None,
         Some((tab, None, url)) => open(window, Opening::Tab(tab), &url),
-        None => with(|app| app.front.or_else(|| app.strays.keys().next().copied()))
-            .or_else(|| open(window, Opening::Stray, "about:blank")),
+        None => with(|app| {
+            let here = |page: &&Page| app.located.get(page) == Some(&window);
+            (app.front.iter().find(here).copied()).or_else(|| app.strays.keys().find(here).copied())
+        })
+        .or_else(|| open(window, Opening::Stray, "about:blank")),
     };
     if let Some(page) = shown {
         engine::activate_page(page);
     }
-    // Every other tab of the model is a tab there, not loaded until it shows.
-    let missing: Vec<(NodeId, String, String)> = with(|app| {
-        app.tab_order()
-            .0
-            .into_iter()
-            .filter(|tab| !app.pages.contains_key(tab))
-            .filter_map(|tab| match &app.sidebar.node(tab)?.kind {
-                NodeKind::Tab(node) => Some((tab, node.url.clone(), node.label().to_string())),
-                _ => None,
-            })
-            .collect()
-    });
-    for (tab, url, title) in missing {
-        if let Some(page) = restore(window, tab, &url, &title) {
-            with_mut(|app| app.discarded.insert(page));
-        }
-    }
-    // After the shown page is active: closing the active one would activate another.
-    let closing = with_mut(|app| {
-        let gone: Vec<NodeId> = app
-            .pages
-            .keys()
-            .filter(|&&tab| app.sidebar.node(tab).is_none())
-            .copied()
-            .collect();
-        for tab in gone {
-            app.unload(tab);
-        }
-        let blank: Vec<Page> = app
-            .strays
-            .iter()
-            .filter(|&(&page, url)| Some(page) != shown && !url.is_empty() && is_blank(url))
-            .map(|(&page, _)| page)
-            .collect();
-        for page in &blank {
-            app.strays.remove(page);
-        }
-        let mut closing = std::mem::take(&mut app.closing);
-        closing.extend(blank);
-        closing
-    });
-    for page in closing {
-        engine::close_page(page);
-    }
-    let (pages, pinned) = with(App::order);
-    engine::arrange_pages(window, &pages, pinned);
+    shown
 }
 
-/// Sends the sidebar what it shows.
+/// Moves a page to `window` from its own, which then shows nothing of it: like a Space without
+/// a selected tab, a blank page, rather than the tab Chrome would activate there.
+fn take_page(page: Page, window: Window) {
+    let left = with_mut(|app| {
+        let from = *app.located.get(&page)?;
+        let tab = *app.tabs.get(&page)?;
+        app.view(from);
+        let space = app.sidebar.displayed().id;
+        (app.sidebar.displayed().selected == Some(tab)).then(|| {
+            let view = app.sidebar.view_showing(space);
+            app.sidebar.set_view(&view);
+            from
+        })
+    });
+    if let Some(from) = left
+        && let Some(blank) = open(from, Opening::Stray, "about:blank")
+    {
+        engine::activate_page(blank);
+    }
+    with_mut(|app| app.view(window));
+    engine::move_page(page, window);
+}
+
+/// Sends each window's sidebar what it shows.
 fn send_state() {
-    let Some((window, state)) = with(|app| Some((app.window?, state_json(app)))) else {
+    let Some(focused) = with(|app| app.focused) else {
         return;
     };
-    ui::send(window, "arbalete:state", &state.to_string());
+    let windows: Vec<Window> = with(|app| app.open.iter().map(|shown| shown.window).collect());
+    for window in windows {
+        let state = with_mut(|app| {
+            app.view(window);
+            state_json(app)
+        });
+        ui::send(window, "arbalete:state", &state.to_string());
+    }
+    with_mut(|app| app.view(focused));
 }
 
 /// The state the interface decodes (`AppState` in app/macos/Models.swift), of what this engine
