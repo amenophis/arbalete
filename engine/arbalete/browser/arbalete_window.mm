@@ -6,6 +6,7 @@
 #import <AppKit/AppKit.h>
 #include <dlfcn.h>
 
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <string>
@@ -22,11 +23,15 @@
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
+#include "base/scoped_multi_source_observation.h"
 #include "base/scoped_observation.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "components/download/public/common/download_item.h"
+#include "content/public/browser/download_item_utils.h"
+#include "content/public/browser/download_manager.h"
 #include "chrome/browser/extensions/extension_action_runner.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/extensions/extension_view_host.h"
@@ -94,6 +99,7 @@ struct App {
   decltype(&arbalete_engine_page_favicon) page_favicon;
   decltype(&arbalete_engine_page_closed) page_closed;
   decltype(&arbalete_engine_extension_actions) extension_actions;
+  decltype(&arbalete_engine_download_updated) download_updated;
 };
 
 // The app, loaded rather than linked, as Chromium links its own Rust standard library: from the
@@ -129,7 +135,8 @@ const App* GetApp() {
         !find(app->page_discarded, "arbalete_engine_page_discarded") ||
         !find(app->page_favicon, "arbalete_engine_page_favicon") ||
         !find(app->page_closed, "arbalete_engine_page_closed") ||
-        !find(app->extension_actions, "arbalete_engine_extension_actions")) {
+        !find(app->extension_actions, "arbalete_engine_extension_actions") ||
+        !find(app->download_updated, "arbalete_engine_download_updated")) {
       LOG(ERROR) << "Arbalete: " << path << " is not the app this Chromium takes";
       delete app;
       return nullptr;
@@ -222,6 +229,106 @@ class PageObserver : public content::WebContentsObserver,
 };
 
 WEB_CONTENTS_USER_DATA_KEY_IMPL(PageObserver);
+
+// The downloads of a profile, reported to the app as they go: those started in this session,
+// by ids of the app's own, as each profile counts its downloads from 1. Chrome's own core keeps
+// them going once their page is gone.
+class Downloads : public content::DownloadManager::Observer,
+                  public download::DownloadItem::Observer {
+ public:
+  Downloads(Profile* profile, content::DownloadManager* manager)
+      : profile_(profile) {
+    manager_observation_.Observe(manager);
+  }
+
+  // The profile's, watched from its first window on.
+  static void Watch(Profile* profile) {
+    std::unique_ptr<Downloads>& downloads = All()[profile];
+    if (!downloads) {
+      downloads =
+          std::make_unique<Downloads>(profile, profile->GetDownloadManager());
+    }
+  }
+
+  static void Cancel(uint32_t id) {
+    for (auto& [profile, downloads] : All()) {
+      for (auto& [item, item_id] : downloads->ids_) {
+        if (item_id == id) {
+          // Its update may come back here: nothing is used after it.
+          item->Cancel(/*user_cancel=*/true);
+          return;
+        }
+      }
+    }
+  }
+
+  // content::DownloadManager::Observer:
+  void OnDownloadCreated(content::DownloadManager*,
+                         download::DownloadItem* item) override {
+    // Chrome's history loads past downloads as done ones: the app keeps its own list. Transient
+    // ones are Chrome's own, not the user's. Save Page As's are listed, as the user's.
+    if (item->GetState() != download::DownloadItem::IN_PROGRESS ||
+        item->IsTransient()) {
+      return;
+    }
+    static uint32_t next = 0;
+    ids_[item] = ++next;
+    item_observations_.AddObservation(item);
+    Report(item);
+  }
+  void ManagerGoingDown(content::DownloadManager*) override {
+    item_observations_.RemoveAllObservations();
+    manager_observation_.Reset();
+    // The profile goes too, and another may come at its address: last, as it deletes this.
+    All().erase(profile_);
+  }
+
+  // download::DownloadItem::Observer:
+  void OnDownloadUpdated(download::DownloadItem* item) override { Report(item); }
+  void OnDownloadDestroyed(download::DownloadItem* item) override {
+    item_observations_.RemoveObservation(item);
+    ids_.erase(item);
+  }
+
+ private:
+  static std::map<Profile*, std::unique_ptr<Downloads>>& All() {
+    static base::NoDestructor<std::map<Profile*, std::unique_ptr<Downloads>>> all;
+    return *all;
+  }
+
+  void Report(download::DownloadItem* item) {
+    int32_t state = 0;
+    switch (item->GetState()) {
+      case download::DownloadItem::COMPLETE:
+        state = 1;
+        break;
+      case download::DownloadItem::CANCELLED:
+        state = 2;
+        break;
+      case download::DownloadItem::INTERRUPTED:
+        state = 3;
+        break;
+      default:
+        break;
+    }
+    content::WebContents* page = content::DownloadItemUtils::GetWebContents(item);
+    GetApp()->download_updated(ids_[item], page ? IdOf(page) : 0,
+                               item->GetURL().spec().c_str(),
+                               item->GetTargetFilePath().value().c_str(),
+                               item->GetReceivedBytes(),
+                               std::max<int64_t>(item->GetTotalBytes(), 0),
+                               item->CurrentSpeed(), state);
+  }
+
+  const raw_ptr<Profile> profile_;
+  std::map<download::DownloadItem*, uint32_t> ids_;
+  base::ScopedObservation<content::DownloadManager,
+                          content::DownloadManager::Observer>
+      manager_observation_{this};
+  base::ScopedMultiSourceObservation<download::DownloadItem,
+                                     download::DownloadItem::Observer>
+      item_observations_{this};
+};
 
 class Window;
 
@@ -685,10 +792,14 @@ void MovePage(int32_t page, int32_t window) {
   }
 }
 
+void CancelDownload(uint32_t download) {
+  Downloads::Cancel(download);
+}
+
 constexpr ArbaleteEngine kEngine = {
     &OpenPage,    &Post,     &RunExtensionAction, &ActivatePage, &ClosePage,
     &ArrangePages, &RestorePage, &GoPage,         &PageCanGo,    &ReloadPage,
-    &StopPage,    &LoadPage, &FocusPage,          &MovePage};
+    &StopPage,    &LoadPage, &FocusPage,          &MovePage,     &CancelDownload};
 
 // Waits for the browser view to be in its window, which Chrome makes once the view exists.
 class Pending : public views::ViewObserver {
@@ -729,6 +840,8 @@ void InitWindow(BrowserWindowInterface* browser) {
     started = true;
     GetApp()->start(&kEngine);
   }
+  // From the first window on, before its view shows: a page it opens at once may download.
+  Downloads::Watch(browser->GetProfile());
   if (auto* controller = tabs::VerticalTabStripStateController::From(browser)) {
     controller->SetVerticalTabsEnabled(true);
   }

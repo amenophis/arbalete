@@ -208,6 +208,25 @@ fn load_session() -> store::Session {
     }
 }
 
+/// The windows the app drives.
+pub fn windows() -> Vec<Window> {
+    with(|app| app.open.iter().map(|shown| shown.window).collect())
+}
+
+/// The profile of `page`'s tab, or else of the focused window's displayed Space.
+pub fn download_profile(page: Option<Page>) -> ProfileId {
+    with_mut(|app| {
+        let tab = page.and_then(|page| app.tabs.get(&page).copied());
+        if let Some(profile) = tab.and_then(|tab| app.sidebar.profile_of(tab)) {
+            return profile;
+        }
+        if let Some(window) = app.focused {
+            app.view(window);
+        }
+        app.sidebar.displayed().profile
+    })
+}
+
 pub fn window_closed(window: Window) {
     if !with(|app| app.drives(window)) {
         return;
@@ -453,7 +472,12 @@ pub fn command(window: Window, command: Command) {
         with_mut(|app| app.front = None);
     }
     match command {
-        Command::Ready => send_state(),
+        Command::Ready => {
+            send_state();
+            crate::downloads_ui::send(window);
+        }
+        Command::Download(action, id) => crate::downloads_ui::command(action, id),
+        Command::ShowDownloads => ui::send(window, "arbalete:show-downloads", "null"),
         Command::Select(tab) => update(|app| app.select(tab)),
         Command::NextTab => update(|app| {
             let space = app.sidebar.displayed().id;

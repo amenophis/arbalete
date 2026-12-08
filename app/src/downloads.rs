@@ -13,9 +13,9 @@ pub const FILE_NAME: &str = "downloads.json";
 pub struct Download {
     /// Unique in the list, across sessions.
     pub id: u32,
-    /// CEF's id for a download of this session, which CEF reuses in the next one.
+    /// The engine's id for a download of this session, which it may reuse in the next one.
     #[serde(skip)]
-    pub cef_id: Option<u32>,
+    pub engine_id: Option<u32>,
     /// The file's name, as saved.
     pub name: String,
     pub path: PathBuf,
@@ -53,7 +53,7 @@ impl Download {
     pub fn saved(id: u32, path: PathBuf, url: String, started_at: i64) -> Self {
         let size = fs::metadata(&path).map_or(0, |meta| meta.len() as i64);
         Self {
-            cef_id: None,
+            engine_id: None,
             received: size,
             total: size,
             state: State::Complete,
@@ -61,15 +61,15 @@ impl Download {
         }
     }
 
-    /// A download of this session, `cef_id` for CEF, about to be saved at `path`.
-    pub fn new(id: u32, cef_id: u32, path: PathBuf, url: String, started_at: i64) -> Self {
+    /// A download of this session, `engine_id` for the engine, about to be saved at `path`.
+    pub fn new(id: u32, engine_id: u32, path: PathBuf, url: String, started_at: i64) -> Self {
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         Self {
             id,
-            cef_id: Some(cef_id),
+            engine_id: Some(engine_id),
             name,
             path,
             url,
@@ -326,7 +326,7 @@ mod tests {
 
         let loaded = load(&list);
         assert_eq!(loaded[0].name, "report.pdf");
-        assert_eq!(loaded[0].cef_id, None);
+        assert_eq!(loaded[0].engine_id, None);
         assert!(!loaded[0].missing);
         assert_eq!(loaded[1].state, State::Failed);
         assert!(loaded[2].missing);

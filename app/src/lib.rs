@@ -7,8 +7,14 @@
 #[allow(dead_code)]
 mod command;
 mod command_bar;
+// The downloads list, of which this engine uses what Chrome's download core does not do.
+#[allow(dead_code)]
+mod downloads;
+#[path = "chrome/downloads_ui.rs"]
+mod downloads_ui;
 #[path = "engine_chrome/mod.rs"]
 mod engine;
+mod files;
 // The sidebar's menus, of which this engine runs the items its commands do.
 #[allow(dead_code)]
 mod menu;

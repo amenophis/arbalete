@@ -57,6 +57,8 @@ typedef struct {
   // Moves the page's tab to the end of the window's tabs, its active tab if it was its own
   // window's: the page then reports it opened there.
   void (*move_page)(int32_t page, int32_t window);
+  // Cancels the download, as its state then reports.
+  void (*cancel_download)(uint32_t download);
 } ArbaleteEngine;
 
 // What Chromium calls in the app.
@@ -93,6 +95,19 @@ void arbalete_engine_page_favicon(int32_t page,
                                   const uint8_t* png,
                                   size_t size);
 void arbalete_engine_page_closed(int32_t page);
+
+// A download of a profile the app's windows show, started in this session, by an id unique in
+// the session, from the page `page`, 0 for none: from `url`, saved at `path`, empty until Chrome picks it; `received` of `total` bytes, 0
+// while unknown, at `speed` bytes a second. `state` is 0 in progress, 1 complete, 2 canceled, 3
+// failed. Reported as it starts and at each change.
+void arbalete_engine_download_updated(uint32_t download,
+                                      int32_t page,
+                                      const char* url,
+                                      const char* path,
+                                      int64_t received,
+                                      int64_t total,
+                                      int64_t speed,
+                                      int32_t state);
 
 // The extensions with an action in the window's profile, each by its id and name.
 void arbalete_engine_extension_actions(int32_t window,

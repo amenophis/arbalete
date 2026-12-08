@@ -27,6 +27,7 @@ pub struct Engine {
     load_page: unsafe extern "C" fn(page: i32, url: *const c_char),
     focus_page: unsafe extern "C" fn(page: i32),
     move_page: unsafe extern "C" fn(page: i32, window: i32),
+    cancel_download: unsafe extern "C" fn(download: u32),
 }
 
 static ENGINE: OnceLock<&'static Engine> = OnceLock::new();
@@ -92,6 +93,11 @@ pub fn arrange_pages(window: Window, pages: &[Page], pinned: usize) {
 /// the page then reports it opened there.
 pub fn move_page(page: Page, window: Window) {
     unsafe { (engine().move_page)(page.0, window.0) };
+}
+
+/// Cancels a download of this session, by the engine's id for it.
+pub fn cancel_download(download: u32) {
+    unsafe { (engine().cancel_download)(download) };
 }
 
 impl Page {
@@ -247,6 +253,32 @@ pub unsafe extern "C" fn arbalete_engine_page_url_changed(page: i32, url: *const
 #[unsafe(no_mangle)]
 pub extern "C" fn arbalete_engine_page_closed(page: i32) {
     crate::tabs::page_closed(Page(page));
+}
+
+/// # Safety
+/// `url` and `path` are NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn arbalete_engine_download_updated(
+    download: u32,
+    page: i32,
+    url: *const c_char,
+    path: *const c_char,
+    received: i64,
+    total: i64,
+    speed: i64,
+    state: i32,
+) {
+    use crate::downloads::State;
+    let state = match state {
+        1 => State::Complete,
+        2 => State::Canceled,
+        3 => State::Failed,
+        _ => State::InProgress,
+    };
+    let (url, path) = unsafe { (text(url), text(path)) };
+    let page = (page != 0).then_some(Page(page));
+    let progress = [received, total, speed];
+    crate::downloads_ui::updated(download, page, url, path.into(), progress, state);
 }
 
 /// # Safety
