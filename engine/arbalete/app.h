@@ -54,6 +54,9 @@ typedef struct {
   void (*load_page)(int32_t page, const char* url);
   // Gives the page the keyboard.
   void (*focus_page)(int32_t page);
+  // Moves the page's tab to the end of the window's tabs, its active tab if it was its own
+  // window's: the page then reports it opened there.
+  void (*move_page)(int32_t page, int32_t window);
 } ArbaleteEngine;
 
 // What Chromium calls in the app.

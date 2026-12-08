@@ -35,6 +35,7 @@
 #include "chrome/browser/resource_coordinator/lifecycle_unit_state.mojom.h"
 #include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
 #include "chrome/browser/tab_list/tab_removed_reason.h"
+#include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_tabrestore.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -665,10 +666,29 @@ void FocusPage(int32_t page) {
   }
 }
 
+void MovePage(int32_t page, int32_t window) {
+  tabs::TabInterface* tab = TabOf(page);
+  Window* open = Find(window);
+  if (!tab || !open || !tab->GetBrowserWindowInterface() ||
+      tab->GetBrowserWindowInterface() == open->browser() ||
+      Closing(tab->GetBrowserWindowInterface()) || Closing(open->browser())) {
+    return;
+  }
+  BrowserWindowInterface* from = tab->GetBrowserWindowInterface();
+  // A tab stays in its profile's windows.
+  if (from->GetProfile() != open->browser()->GetProfile()) {
+    return;
+  }
+  int index = from->GetTabStripModel()->GetIndexOfTab(tab);
+  if (index != TabStripModel::kNoTab) {
+    chrome::MoveTabsToExistingWindow(from, open->browser(), {index});
+  }
+}
+
 constexpr ArbaleteEngine kEngine = {
     &OpenPage,    &Post,     &RunExtensionAction, &ActivatePage, &ClosePage,
     &ArrangePages, &RestorePage, &GoPage,         &PageCanGo,    &ReloadPage,
-    &StopPage,    &LoadPage, &FocusPage};
+    &StopPage,    &LoadPage, &FocusPage,          &MovePage};
 
 // Waits for the browser view to be in its window, which Chrome makes once the view exists.
 class Pending : public views::ViewObserver {
@@ -695,7 +715,9 @@ class Pending : public views::ViewObserver {
 }  // namespace
 
 bool IsArbaleteWindow(const BrowserWindowInterface* browser) {
-  return browser->GetType() == BrowserWindowInterface::TYPE_NORMAL;
+  // An incognito window stays Chrome's: nothing of it goes into the app's model.
+  return browser->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
+         !browser->GetProfile()->IsOffTheRecord();
 }
 
 void InitWindow(BrowserWindowInterface* browser) {
