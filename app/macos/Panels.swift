@@ -969,6 +969,8 @@ final class PermissionPrompt: ObservableObject {
     }
 
     @Published var request: Request?
+    /// The height it last took, sent again to place it again (placeAgain).
+    var height = 0
     /// The pictures of the tabs the screen sharing picker offers, by tab, sent once as it opens.
     @Published var snapshots: [Int: NSImage] = [:]
     /// When the request showed, before which its answers do nothing, like Chromium's: a page
@@ -997,6 +999,11 @@ final class PermissionPrompt: ObservableObject {
             self.request = request
             shown = Date()
         }
+    }
+
+    /// Places it again, as its window or sidebar changes size.
+    func placeAgain() {
+        if request != nil, height > 0 { app.run("permission-prompt-height", height) }
     }
 
     /// Gives the site the user's answer, once the request has shown for half a second.
@@ -1062,7 +1069,8 @@ struct PermissionView: View {
 
     /// Tells the app the prompt's height, which it fits it to.
     private func report(_ height: CGFloat) {
-        prompt.app.run("permission-prompt-height", Int(height.rounded(.up)))
+        prompt.height = Int(height.rounded(.up))
+        prompt.app.run("permission-prompt-height", prompt.height)
     }
 }
 

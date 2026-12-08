@@ -1,7 +1,80 @@
 //! What websites ask to use, like the camera or the location, in words, for the prompt that asks
-//! the user (shell::permission_prompt) and the site controls.
+//! the user (shell::permission_prompt, chrome::permission_prompt) and the site controls.
 
-use crate::engine::Permission;
+/// Something a site asks to use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Permission {
+    Camera,
+    Microphone,
+    /// Sharing the screen, a window or a tab, which is asked each time.
+    Screen,
+    CameraPanTiltZoom,
+    Geolocation,
+    Notifications,
+    Clipboard,
+    MidiSysex,
+    StorageAccess,
+    TopLevelStorageAccess,
+    DiskQuota,
+    LocalFonts,
+    IdleDetection,
+    WindowManagement,
+    MultipleDownloads,
+    KeyboardLock,
+    PointerLock,
+    ProtectedMedia,
+    ProtocolHandlers,
+    AugmentedReality,
+    VirtualReality,
+    HandTracking,
+    CapturedSurfaceControl,
+    IdentityProvider,
+    AmbientLogin,
+    WebAppInstallation,
+    FileSystemAccess,
+    LocalNetwork,
+    LoopbackNetwork,
+    Sensors,
+}
+
+impl Permission {
+    /// The permission Chromium names `key` (`PermissionKeyForRequestType`), for the //chrome
+    /// engine's prompt.
+    #[cfg_attr(not(feature = "chrome"), allow(dead_code))]
+    pub fn from_key(key: &str) -> Option<Self> {
+        Some(match key {
+            "camera_stream" => Self::Camera,
+            "mic_stream" => Self::Microphone,
+            "camera_pan_tilt_zoom" => Self::CameraPanTiltZoom,
+            "geolocation" => Self::Geolocation,
+            "notifications" => Self::Notifications,
+            "clipboard" => Self::Clipboard,
+            "midi_sysex" => Self::MidiSysex,
+            "storage_access" => Self::StorageAccess,
+            "disk_quota" => Self::DiskQuota,
+            "local_fonts" => Self::LocalFonts,
+            "idle_detection" => Self::IdleDetection,
+            "window_management" => Self::WindowManagement,
+            "multiple_downloads" => Self::MultipleDownloads,
+            "keyboard_lock" => Self::KeyboardLock,
+            "pointer_lock" => Self::PointerLock,
+            "protected_media_identifier" => Self::ProtectedMedia,
+            "register_protocol_handler" => Self::ProtocolHandlers,
+            "ar_session" => Self::AugmentedReality,
+            "vr_session" => Self::VirtualReality,
+            "hand_tracking" => Self::HandTracking,
+            "captured_surface_control" => Self::CapturedSurfaceControl,
+            "identity_provider" => Self::IdentityProvider,
+            "ambient_login" => Self::AmbientLogin,
+            "web_app_installation" => Self::WebAppInstallation,
+            "file_system" => Self::FileSystemAccess,
+            "local_network" => Self::LocalNetwork,
+            "loopback_network" => Self::LoopbackNetwork,
+            "sensors" => Self::Sensors,
+            _ => return None,
+        })
+    }
+}
 
 /// How a permission reads.
 #[derive(Debug, PartialEq)]
@@ -61,25 +134,48 @@ pub fn capability(permission: Permission) -> Capability {
     }
 }
 
-/// What a site may have been allowed or blocked: every permission Chromium keeps a decision for.
-pub fn remembered() -> Vec<Permission> {
-    Permission::all()
-        .into_iter()
-        .filter(|permission| permission.remembered())
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn words_each_permission_its_own_way() {
-        let asks: Vec<_> = Permission::all()
-            .into_iter()
-            .map(|permission| capability(permission).asks)
+    fn names_each_permission_chromium_asks_for_once() {
+        let keys = [
+            "camera_stream",
+            "mic_stream",
+            "camera_pan_tilt_zoom",
+            "geolocation",
+            "notifications",
+            "clipboard",
+            "midi_sysex",
+            "storage_access",
+            "disk_quota",
+            "local_fonts",
+            "idle_detection",
+            "window_management",
+            "multiple_downloads",
+            "keyboard_lock",
+            "pointer_lock",
+            "protected_media_identifier",
+            "register_protocol_handler",
+            "ar_session",
+            "vr_session",
+            "hand_tracking",
+            "captured_surface_control",
+            "identity_provider",
+            "ambient_login",
+            "web_app_installation",
+            "file_system",
+            "local_network",
+            "loopback_network",
+            "sensors",
+        ];
+        let named: Vec<_> = keys
+            .iter()
+            .filter_map(|key| Permission::from_key(key))
             .collect();
-        let distinct: std::collections::HashSet<_> = asks.iter().collect();
-        assert_eq!(asks.len(), distinct.len());
+        let distinct: std::collections::HashSet<_> = named.iter().collect();
+        assert_eq!((named.len(), distinct.len()), (keys.len(), keys.len()));
+        assert_eq!(Permission::from_key("unknown"), None);
     }
 }

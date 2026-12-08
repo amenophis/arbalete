@@ -28,6 +28,7 @@ pub struct Engine {
     focus_page: unsafe extern "C" fn(page: i32),
     move_page: unsafe extern "C" fn(page: i32, window: i32),
     cancel_download: unsafe extern "C" fn(download: u32),
+    answer_permission: unsafe extern "C" fn(prompt: u32, allow: bool),
 }
 
 static ENGINE: OnceLock<&'static Engine> = OnceLock::new();
@@ -98,6 +99,11 @@ pub fn move_page(page: Page, window: Window) {
 /// Cancels a download of this session, by the engine's id for it.
 pub fn cancel_download(download: u32) {
     unsafe { (engine().cancel_download)(download) };
+}
+
+/// Gives the site the user's answer to a permission prompt, by its id.
+pub fn answer_permission(prompt: u32, allow: bool) {
+    unsafe { (engine().answer_permission)(prompt, allow) };
 }
 
 impl Page {
@@ -279,6 +285,24 @@ pub unsafe extern "C" fn arbalete_engine_download_updated(
     let page = (page != 0).then_some(Page(page));
     let progress = [received, total, speed];
     crate::downloads_ui::updated(download, page, url, path.into(), progress, state);
+}
+
+/// # Safety
+/// `site` and `asks` are NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn arbalete_engine_permission_asked(
+    page: i32,
+    prompt: u32,
+    site: *const c_char,
+    asks: *const c_char,
+) {
+    let (site, asks) = unsafe { (text(site), text(asks)) };
+    crate::permission_prompt::asked(Page(page), prompt, site, &asks);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn arbalete_engine_permission_gone(prompt: u32) {
+    crate::permission_prompt::gone(prompt);
 }
 
 /// # Safety

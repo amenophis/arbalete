@@ -20,6 +20,11 @@ mod files;
 mod menu;
 #[path = "chrome/overlay.rs"]
 mod overlay;
+#[path = "chrome/permission_prompt.rs"]
+mod permission_prompt;
+// What sites ask for, of which Chrome's prompt asks for all but the screen, which its picker does.
+#[allow(dead_code)]
+mod permissions;
 mod popup_menu;
 // The settings, which only the commands name so far.
 #[allow(dead_code)]

@@ -2,47 +2,12 @@
 //! app asks the user about, and the content settings Chromium keeps a site's decision in.
 
 use super::Page;
+pub use crate::permissions::Permission;
 use crate::shell;
 use cef::{
     ContentSettingTypes as Setting, ContentSettingValues, MediaAccessPermissionTypes as Media,
     PermissionRequestTypes as Request, *,
 };
-
-/// Something a site asks to use.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Permission {
-    Camera,
-    Microphone,
-    /// Sharing the screen, a window or a tab, which is asked each time.
-    Screen,
-    CameraPanTiltZoom,
-    Geolocation,
-    Notifications,
-    Clipboard,
-    MidiSysex,
-    StorageAccess,
-    TopLevelStorageAccess,
-    DiskQuota,
-    LocalFonts,
-    IdleDetection,
-    WindowManagement,
-    MultipleDownloads,
-    KeyboardLock,
-    PointerLock,
-    ProtectedMedia,
-    ProtocolHandlers,
-    AugmentedReality,
-    VirtualReality,
-    HandTracking,
-    CapturedSurfaceControl,
-    IdentityProvider,
-    AmbientLogin,
-    WebAppInstallation,
-    FileSystemAccess,
-    LocalNetwork,
-    LoopbackNetwork,
-    Sensors,
-}
 
 /// What each of Chromium's permission requests asks.
 const REQUESTS: &[(Request, Permission)] = &[
@@ -387,5 +352,15 @@ mod tests {
         }
         assert!(remembered.contains(&Permission::Camera));
         assert!(!remembered.contains(&Permission::Screen));
+    }
+
+    #[test]
+    fn words_each_permission_its_own_way() {
+        let asks: Vec<_> = Permission::all()
+            .into_iter()
+            .map(|permission| crate::permissions::capability(permission).asks)
+            .collect();
+        let distinct: std::collections::HashSet<_> = asks.iter().collect();
+        assert_eq!(asks.len(), distinct.len());
     }
 }
