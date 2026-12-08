@@ -46,7 +46,8 @@ engine/build.sh ~/chromium
 
 It prints the app's path, `~/chromium/src/out/Arbalete/Chromium.app`, and leaves the checkout
 patched: after a change in `arbalete/`, run it again, or copy the folder and run
-`autoninja -C out/Arbalete chrome` in `src`. `OFFICIAL=1` makes a release build.
+`autoninja -C out/Arbalete chrome` in `src`. `OFFICIAL=1` makes a release build: two to three hours
+the first time, then about a minute and a half after a change in `arbalete/`, most of it linking.
 
 ## Run it
 

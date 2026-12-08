@@ -6,9 +6,9 @@
 #
 # The work dir keeps the checkout (src, ~35 GB) and gclient's cache between builds, so the next
 # tag only downloads what changed and a change to ./arbalete rebuilds in seconds. A first build
-# takes about two hours on an M5. OFFICIAL=1 makes a release build, about three hours, that does
-# not rebuild incrementally. Prints the path of the app built; the checkout stays patched, to
-# build again with autoninja.
+# takes about two hours on an M5. OFFICIAL=1 makes a release build: the first takes two to three
+# hours, then a change to ./arbalete rebuilds in about a minute and a half, most of it linking.
+# Prints the path of the app built; the checkout stays patched, to build again with autoninja.
 set -eu
 here=${0:A:h}
 work=${1:?usage: engine/build.sh <work dir> [output name]}

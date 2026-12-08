@@ -577,5 +577,10 @@ build, and the release, `chromium-<version>-engine.<tree>`, is named by the hash
 tree, so that the app finds the build of its own engine. A public build was ruled out: GitHub's Mac runners
 have about 14 GB of disk for a 35 GB checkout, keep nothing between jobs, and stop at 6 hours.
 
+Measured on that runner, official builds of 160.0.8195.7: the first, 2 h 14; the same engine again, 3 min
+in all; a change to one file of `arbalete/`, 2 min 41 in all, of which the build is 1 min 23 (4 s to
+compile the file, 63 s to link the framework). Fetching the PGO profiles, `gn gen` and packing the app take
+the rest. A new Chromium tag is the costly case: a full build for a milestone, a point release not measured yet.
+
 Each feature of section 2's table now ports on top of this: the interface grows by the calls that
 feature needs, and `lib.rs` takes over the app's modules as they stop depending on CEF.
