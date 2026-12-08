@@ -31,7 +31,10 @@
 #include "chrome/browser/extensions/extension_view_host.h"
 #include "chrome/browser/extensions/extension_view_host_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/resource_coordinator/lifecycle_unit_state.mojom.h"
+#include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
 #include "chrome/browser/tab_list/tab_removed_reason.h"
+#include "chrome/browser/ui/browser_tabrestore.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/extensions/extension_popup_types.h"
@@ -45,6 +48,8 @@
 #include "components/favicon/content/content_favicon_driver.h"
 #include "components/favicon/core/favicon_driver_observer.h"
 #include "components/prefs/pref_service.h"
+#include "components/sessions/core/serialized_navigation_entry.h"
+#include "components/sessions/core/serialized_user_agent_override.h"
 #include "components/signin/public/base/signin_pref_names.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_handle.h"
@@ -480,6 +485,18 @@ void ClosePage(int32_t page) {
   }
 }
 
+// Unloads the page's tab, as Chrome discards a tab, unless it is its window's active one.
+void DiscardPage(int32_t page) {
+  tabs::TabInterface* tab = TabOf(page);
+  if (!tab || tab->IsActivated()) {
+    return;
+  }
+  if (auto* unit = resource_coordinator::TabLifecycleUnitExternal::FromWebContents(
+          tab->GetContents())) {
+    unit->DiscardTab(mojom::LifecycleUnitDiscardReason::EXTERNAL);
+  }
+}
+
 void ArrangePages(int32_t window,
                   const int32_t* pages,
                   int32_t count,
@@ -511,8 +528,36 @@ void ArrangePages(int32_t window,
   }
 }
 
+// Like a tab session restore leaves in the background, the page is not loaded; discarded, the
+// extensions see it as such, and showing it loads it.
+int32_t RestorePage(int32_t window, const char* url, const char* title) {
+  Window* open = Find(window);
+  if (!open || Closing(open->browser())) {
+    return 0;
+  }
+  sessions::SerializedNavigationEntry entry;
+  entry.set_index(0);
+  entry.set_virtual_url(GURL(url));
+  entry.set_title(base::UTF8ToUTF16(title));
+  entry.set_transition_type(ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
+  std::vector<sessions::SerializedNavigationEntry> navigations = {entry};
+  content::WebContents* contents = chrome::AddRestoredTab(
+      open->browser(), navigations, open->browser()->GetTabStripModel()->count(),
+      /*selected_navigation=*/0, /*extension_app_id=*/std::string(),
+      /*group=*/std::nullopt, /*select=*/false, /*pin=*/false, base::TimeTicks(), base::Time(),
+      /*storage_namespace=*/nullptr, sessions::SerializedUserAgentOverride(),
+      /*extra_data=*/{}, /*from_session_restore=*/false, /*is_active_browser=*/std::nullopt);
+  if (!contents) {
+    return 0;
+  }
+  int32_t page = IdOf(contents);
+  DiscardPage(page);
+  return page;
+}
+
 constexpr ArbaleteEngine kEngine = {&OpenPage,     &Post,      &RunExtensionAction,
-                                    &ActivatePage, &ClosePage, &ArrangePages};
+                                    &ActivatePage, &ClosePage, &ArrangePages,
+                                    &RestorePage};
 
 // Waits for the browser view to be in its window, which Chrome makes once the view exists.
 class Pending : public views::ViewObserver {

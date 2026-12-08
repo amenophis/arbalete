@@ -4,6 +4,10 @@
 //! model: titles, addresses, icons and loading, the tabs pages and extensions open or close, the
 //! tab they activate.
 //!
+//! Every tab of the model is a tab there: one whose page is not loaded, as after a relaunch, is
+//! a discarded tab (decision 0004), which extensions see as such and showing loads. The session
+//! is saved soon after each change, in `ARBALETE_DATA_DIR` only.
+//!
 //! The window that opens first holds the model's tabs; the others are not driven yet. Every
 //! change is applied once the current work is done (`changed`), never while Chromium is calling
 //! the app: what the app asks Chromium calls it back at once.
@@ -24,11 +28,16 @@ use std::path::PathBuf;
 #[derive(Default)]
 struct App {
     sidebar: Sidebar,
+    /// What the session keeps of the CEF build's windows, which this one does not show yet.
+    place: Option<store::Place>,
+    windows: Vec<store::Window>,
     /// The window holding the model's tabs.
     window: Option<Window>,
     /// Each tab's page, while it has one, and each such page's tab.
     pages: HashMap<NodeId, Page>,
     tabs: HashMap<Page, NodeId>,
+    /// The pages of tabs not loaded: discarded tabs.
+    discarded: HashSet<Page>,
     /// Pages outside the model, which the tab strip opened on its own, with their address once
     /// one commits: a page's or an extension's new tab joins the model with its first address
     /// past a blank one, and a blank one shows while the displayed Space shows no tab, since
@@ -54,6 +63,7 @@ thread_local! {
     static OPENING: Cell<Option<Opening>> = const { Cell::new(None) };
     static PENDING: Cell<bool> = const { Cell::new(false) };
     static LOADED: Cell<bool> = const { Cell::new(false) };
+    static SAVE_POSTED: Cell<bool> = const { Cell::new(false) };
 }
 
 fn with<R>(f: impl FnOnce(&App) -> R) -> R {
@@ -79,7 +89,34 @@ fn changed() {
             PENDING.set(false);
             sync();
             send_state();
+            save_later();
         });
+    }
+}
+
+/// How long a change waits to be saved, at most, as in the CEF build: a page changing its title
+/// many times a second saves the session once a second.
+const SAVE_DELAY_MS: i64 = 1000;
+
+fn save_later() {
+    if !SAVE_POSTED.replace(true) {
+        engine::post_delayed(SAVE_DELAY_MS, save);
+    }
+}
+
+/// Saves the session, once it is loaded.
+fn save() {
+    SAVE_POSTED.set(false);
+    let Some(dir) = data_dir().filter(|_| LOADED.get()) else {
+        return;
+    };
+    let session = with(|app| store::Session {
+        sidebar: app.sidebar.clone(),
+        place: app.place.clone(),
+        windows: app.windows.clone(),
+    });
+    if let Err(error) = store::save(&session, &dir.join(store::FILE_NAME)) {
+        eprintln!("cannot save the session: {error}");
     }
 }
 
@@ -100,25 +137,31 @@ pub fn window_opened(window: Window, sidebar: *mut c_void) {
         return;
     }
     if !LOADED.replace(true) {
-        let sidebar = load_sidebar();
-        with_mut(|app| app.sidebar = sidebar);
+        let session = load_session();
+        with_mut(|app| {
+            app.sidebar = session.sidebar;
+            app.place = session.place;
+            app.windows = session.windows;
+        });
     }
     with_mut(|app| app.window = Some(window));
     ui::attach(window, sidebar);
     changed();
 }
 
-/// The session's sidebar, or a new one.
-fn load_sidebar() -> Sidebar {
+/// The saved session, or a new one; a file that cannot be read is set aside, so that the next
+/// save does not overwrite it.
+fn load_session() -> store::Session {
     let Some(dir) = data_dir() else {
-        return Sidebar::default();
+        return store::Session::default();
     };
-    match store::load(&dir.join(store::FILE_NAME)) {
-        Ok(Some(session)) => session.sidebar,
-        Ok(None) => Sidebar::default(),
+    let path = dir.join(store::FILE_NAME);
+    match store::load(&path) {
+        Ok(session) => session.unwrap_or_default(),
         Err(error) => {
             eprintln!("cannot restore the session: {error:?}");
-            Sidebar::default()
+            crate::settings::keep_broken(&path);
+            store::Session::default()
         }
     }
 }
@@ -128,10 +171,13 @@ pub fn window_closed(window: Window) {
         return;
     }
     ui::closed(window);
+    // The window's tabs closed with it untold: the session keeps them, as at quitting.
+    save();
     with_mut(|app| {
         app.window = None;
         app.pages.clear();
         app.tabs.clear();
+        app.discarded.clear();
         app.strays.clear();
         app.front = None;
         app.closing.clear();
@@ -160,6 +206,8 @@ pub fn page_activated(window: Window, page: Page) {
         return;
     }
     update(|app| {
+        // Showing a discarded tab loads it.
+        app.discarded.remove(&page);
         if app.strays.contains_key(&page) {
             app.front = Some(page);
             return;
@@ -203,6 +251,8 @@ pub fn url_changed(page: Page, url: String) {
 pub fn page_loading(page: Page, loading: bool) {
     update(|app| {
         if loading {
+            // A discarded tab an extension reloads, say, loads in the background.
+            app.discarded.remove(&page);
             app.loading.insert(page);
         } else {
             app.loading.remove(&page);
@@ -232,6 +282,7 @@ pub fn favicon_changed(page: Page, url: &str, png: &[u8]) {
 pub fn page_closed(page: Page) {
     update(|app| {
         app.loading.remove(&page);
+        app.discarded.remove(&page);
         if app.strays.remove(&page).is_some() {
             if app.front == Some(page) {
                 app.front = None;
@@ -380,12 +431,15 @@ impl App {
     /// Closes a tab, or the displayed one, as the CEF build does: a favorite, or a pinned tab
     /// with a page, stays and goes back to its saved address; the others go.
     fn close(&mut self, tab: Option<NodeId>) {
-        let sidebar = &mut self.sidebar;
-        let selected = sidebar.displayed().selected;
-        let Some(tab) = tab.or(selected).filter(|&id| sidebar.tab_mut(id).is_some()) else {
+        let selected = self.sidebar.displayed().selected;
+        let Some(tab) = tab
+            .or(selected)
+            .filter(|&id| self.sidebar.tab_mut(id).is_some())
+        else {
             return;
         };
-        let open = self.pages.contains_key(&tab) || selected == Some(tab);
+        let open = self.loaded(tab) || selected == Some(tab);
+        let sidebar = &mut self.sidebar;
         let next = if sidebar.is_favorite(tab) || (sidebar.is_pinned(tab) && open) {
             self.unload(tab);
             let space = self.sidebar.displayed().id;
@@ -400,10 +454,18 @@ impl App {
         }
     }
 
-    /// Closes a tab's page, the tab staying.
+    /// Whether a tab's page is loaded.
+    fn loaded(&self, tab: NodeId) -> bool {
+        self.pages
+            .get(&tab)
+            .is_some_and(|page| !self.discarded.contains(page))
+    }
+
+    /// Closes a tab's page, the tab staying: `sync` gives it a discarded one, on its address.
     fn unload(&mut self, tab: NodeId) {
         if let Some(page) = self.pages.remove(&tab) {
             self.tabs.remove(&page);
+            self.discarded.remove(&page);
             self.closing.push(page);
         }
     }
@@ -488,8 +550,17 @@ fn open(window: Window, what: Opening, url: &str) -> Option<Page> {
     page
 }
 
+/// Adds `tab`'s page, discarded.
+fn restore(window: Window, tab: NodeId, url: &str, title: &str) -> Option<Page> {
+    OPENING.set(Some(Opening::Tab(tab)));
+    let page = engine::restore_page(window, url, title);
+    OPENING.set(None);
+    page
+}
+
 /// Makes the tab strip what the model says: the displayed Space's tab active, opening its page
-/// if it has none, the pages of tabs gone closed, the tabs in sidebar order.
+/// if it has none, every other tab there too, discarded, the pages of tabs gone closed, the tabs
+/// in sidebar order.
 fn sync() {
     let Some(window) = with(|app| app.window) else {
         return;
@@ -516,6 +587,23 @@ fn sync() {
     };
     if let Some(page) = shown {
         engine::activate_page(page);
+    }
+    // Every other tab of the model is a tab there, not loaded until it shows.
+    let missing: Vec<(NodeId, String, String)> = with(|app| {
+        app.tab_order()
+            .0
+            .into_iter()
+            .filter(|tab| !app.pages.contains_key(tab))
+            .filter_map(|tab| match &app.sidebar.node(tab)?.kind {
+                NodeKind::Tab(node) => Some((tab, node.url.clone(), node.label().to_string())),
+                _ => None,
+            })
+            .collect()
+    });
+    for (tab, url, title) in missing {
+        if let Some(page) = restore(window, tab, &url, &title) {
+            with_mut(|app| app.discarded.insert(page));
+        }
     }
     // After the shown page is active: closing the active one would activate another.
     let closing = with_mut(|app| {
@@ -570,7 +658,7 @@ fn state_json(app: &App) -> serde_json::Value {
                 "title": tab.label(),
                 "favicon": favicon_url(profile, tab),
                 "muted": tab.muted,
-                "open": app.pages.contains_key(&id),
+                "open": app.loaded(id),
             })
         },
     };
