@@ -50,6 +50,8 @@ private let littleBarMargin: CGFloat = 22
 final class LittleBar: ObservableObject {
     @Published var page: LittleDetail?
     @Published var copied = false
+    /// Whether its bar offers the extensions' menu: not on the //chrome engine yet.
+    var showsExtensions = true
     let id: Int
     let app: AppModel
     /// Edits its page's address, like Little Arc's.
@@ -105,7 +107,7 @@ private final class SurfaceLayer: NSView {
 /// A Command Bar of a Little Arbalete window's, in a surface of `window`, and the one that gets
 /// the app's results while it shows.
 @MainActor
-private func littleCommandSurface(_ bar: CommandBar, in window: NSWindow) -> Surface {
+func littleCommandSurface(_ bar: CommandBar, in window: NSWindow) -> Surface {
     let surface = Surface(in: window, radius: 14) { CommandBarView(bar: bar) }
     surface.takesKeyboard = true
     surface.shown = { [weak bar] in
@@ -379,7 +381,7 @@ struct LittleBarView: View {
                     .help("Profile")
                 }
                 Spacer(minLength: 0)
-                if !empty {
+                if !empty && bar.showsExtensions {
                     // Like Little Arc's, a menu of the extensions, whose popup acts on its page.
                     GeometryReader { geometry in
                         Button {
@@ -479,11 +481,18 @@ public func focusedLittle() -> Int64 {
     }
 }
 
+/// What shows the Command Bar opening a Little Arbalete window on the //chrome engine, which
+/// has no window of its own here (ChromeSidebar.swift).
+@MainActor var chromeNewLittle: (() -> Void)?
+
 /// Shows the Command Bar that opens a Little Arbalete window, like Little Arc's.
 @_cdecl("arbalete_ui_little_bar")
 public func showLittleBar() {
     MainActor.assumeIsolated {
-        guard let window = nativeWindows.values.first else { return }
+        guard let window = nativeWindows.values.first else {
+            chromeNewLittle?()
+            return
+        }
         littleNewBar?.close()
         littleNewBar = LittleNewBar(app: window.model, search: window.commandBar.search)
     }

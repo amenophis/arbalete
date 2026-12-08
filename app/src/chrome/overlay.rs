@@ -56,13 +56,13 @@ pub fn show(window: Window, sidebar: &Sidebar, edit: bool) -> Overlay {
 /// Places the Command Bar, or hides it.
 pub fn place(window: Window, overlay: Option<Overlay>) {
     let frame = overlay.and_then(|overlay| {
-        let (width, height, sidebar) = ui::size(window)?;
-        let over = overlay.over_url_bar && sidebar > 0;
+        let room = ui::size(window)?;
+        let over = overlay.over_url_bar && room.left > 0;
         Some(frame(
-            width,
-            height,
+            room.width,
+            room.height,
             overlay.height,
-            over.then_some(sidebar),
+            over.then_some(room.left),
         ))
     });
     ui::place(window, "overlay", frame);

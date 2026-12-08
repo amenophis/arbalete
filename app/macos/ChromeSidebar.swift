@@ -92,7 +92,36 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
             model: model, column: parent, commandBar: bar, permissionPrompt: permission,
             surfaces: ["overlay": overlay, "permission": permissionSurface],
             layer: layer, clicks: clicks, resizes: resizes)
+        // ⌥⌘N asks the app, which knows the search engine, for the Command Bar opening a Little
+        // Arbalete window.
+        chromeNewLittle = { chromeWindows.values.first?.model.run("new-little") }
         model.run("ready")
+    }
+}
+
+/// Brings the window `window` to the front, with the keyboard.
+@_cdecl("arbalete_ui_chrome_activate")
+public func chromeActivate(_ window: Int32) {
+    MainActor.assumeIsolated {
+        guard let host = chromeWindows[window]?.model.host else { return }
+        NSApp.activate()
+        host.makeKeyAndOrderFront(nil)
+    }
+}
+
+/// Shows the Command Bar opening a Little Arbalete window, searching with `search`, a search
+/// engine as JSON, its commands run through the key window, or else any.
+@_cdecl("arbalete_ui_chrome_little_bar")
+public func chromeLittleBar(_ search: UnsafePointer<CChar>) {
+    let detail = Data(String(cString: search).utf8)
+    MainActor.assumeIsolated {
+        let windows = chromeWindows.values
+        guard let window = windows.first(where: { $0.model.host?.isKeyWindow == true })
+            ?? windows.first,
+            let search = try? JSONDecoder().decode(SearchEngine.self, from: detail)
+        else { return }
+        littleNewBar?.close()
+        littleNewBar = LittleNewBar(app: window.model, search: search)
     }
 }
 
@@ -106,11 +135,16 @@ public func chromeEvent(
     let (surface, name) = (String(cString: surface), String(cString: name))
     let detail = Data(String(cString: detail).utf8)
     MainActor.assumeIsolated {
+        if let little = chromeLittles[window], surface == "permission" {
+            return little.permissionPrompt.handle(name, detail)
+        }
         guard let open = chromeWindows[window] else { return }
         switch surface {
         case "sidebar": open.model.handle(name, detail)
         case "overlay": open.commandBar.handle(name, detail)
         case "permission": open.permissionPrompt.handle(name, detail)
+        // The Command Bar opening a Little Arbalete window, which the window's model runs.
+        case "little": littleCommandBar?.handle(name, detail)
         default: break
         }
     }
@@ -125,24 +159,33 @@ public func chromeSurface(
 ) {
     let name = String(cString: name)
     MainActor.assumeIsolated {
-        chromeWindows[window]?.surfaces[name]?.place(
-            shown, NSRect(x: x, y: y, width: width, height: height))
+        let surfaces = chromeWindows[window]?.surfaces ?? chromeLittles[window]?.surfaces
+        surfaces?[name]?.place(shown, NSRect(x: x, y: y, width: width, height: height))
     }
 }
 
-/// The window `window`'s size and its sidebar's width, in points; false for a window gone.
+/// The window `window`'s size, and where its page starts: after its sidebar, 0 while hidden, and
+/// below a Little Arbalete window's bar; in points. False for a window gone.
 @_cdecl("arbalete_ui_chrome_size")
 public func chromeSize(
     _ window: Int32, _ width: UnsafeMutablePointer<Double>, _ height: UnsafeMutablePointer<Double>,
-    _ sidebar: UnsafeMutablePointer<Double>
+    _ left: UnsafeMutablePointer<Double>, _ top: UnsafeMutablePointer<Double>
 ) -> Bool {
     MainActor.assumeIsolated {
+        if let little = chromeLittles[window], let frame = little.view.superview {
+            width.pointee = frame.bounds.width
+            height.pointee = frame.bounds.height
+            left.pointee = 0
+            top.pointee = little.view.frame.height
+            return true
+        }
         guard let open = chromeWindows[window], let layer = open.layer.superview else {
             return false
         }
         width.pointee = layer.bounds.width
         height.pointee = layer.bounds.height
-        sidebar.pointee = open.column.isHidden ? 0 : open.column.frame.width
+        left.pointee = open.column.isHidden ? 0 : open.column.frame.width
+        top.pointee = 0
         return true
     }
 }

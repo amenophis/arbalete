@@ -44,6 +44,8 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/cocoa/accelerators_cocoa.h"
 #include "chrome/browser/ui/extensions/extension_popup_types.h"
+#include "chrome/browser/ui/navigator/browser_navigator.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
@@ -51,6 +53,7 @@
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/multi_contents_view.h"
 #include "chrome/browser/ui/views/frame/tab_strip_region_view.h"
+#include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/common/pref_names.h"
 #include "components/download/public/common/download_item.h"
 #include "components/favicon/content/content_favicon_driver.h"
@@ -112,6 +115,9 @@ struct App {
   decltype(&arbalete_engine_permission_asked) permission_asked;
   decltype(&arbalete_engine_permission_gone) permission_gone;
   decltype(&arbalete_engine_page_clicked) page_clicked;
+  decltype(&arbalete_engine_little_opened) little_opened;
+  decltype(&arbalete_engine_little_changed) little_changed;
+  decltype(&arbalete_engine_little_closed) little_closed;
 };
 
 // The app, loaded rather than linked, as Chromium links its own Rust standard library: from the
@@ -151,7 +157,10 @@ const App* GetApp() {
         !find(app->download_updated, "arbalete_engine_download_updated") ||
         !find(app->permission_asked, "arbalete_engine_permission_asked") ||
         !find(app->permission_gone, "arbalete_engine_permission_gone") ||
-        !find(app->page_clicked, "arbalete_engine_page_clicked")) {
+        !find(app->page_clicked, "arbalete_engine_page_clicked") ||
+        !find(app->little_opened, "arbalete_engine_little_opened") ||
+        !find(app->little_changed, "arbalete_engine_little_changed") ||
+        !find(app->little_closed, "arbalete_engine_little_closed")) {
       LOG(ERROR) << "Arbalete: " << path << " is not the app this Chromium takes";
       delete app;
       return nullptr;
@@ -915,6 +924,170 @@ class Window : public TabStripModelObserver,
       registry_observation_{this};
 };
 
+// A Little Arbalete window: Chrome's popup window, which a page or the app opens, with the app's
+// bar over its toolbar. The toolbar stays under the bar: Chrome lays the page out below it, and
+// hangs its bubbles from it.
+class Little : public TabStripModelObserver,
+               public content::WebContentsObserver,
+               public views::ViewObserver,
+               public ui::AcceleratorTarget {
+ public:
+  explicit Little(BrowserView* browser_view)
+      : browser_view_(browser_view),
+        browser_(browser_view->browser()),
+        id_(browser_->GetSessionID().id()) {
+    NSWindow* window =
+        browser_view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+    // The bar takes the title bar's room too, its window buttons in it, as the CEF build's.
+    window.styleMask |= NSWindowStyleMaskFullSizeContentView;
+    window.titlebarAppearsTransparent = YES;
+    window.titleVisibility = NSWindowTitleHidden;
+    bar_ = [[NSView alloc] init];
+    // Beside Views' content view, as the sidebar is, below the window's buttons.
+    [window.contentView.superview addSubview:bar_
+                                  positioned:NSWindowAbove
+                                  relativeTo:window.contentView];
+    toolbar_ = browser_view_->toolbar();
+    if (toolbar_) {
+      toolbar_->AddObserver(this);
+    }
+    Place();
+    GetApp()->little_opened(id_, (__bridge void*)bar_);
+    browser_->GetTabStripModel()->AddObserver(this);
+    Show(browser_->GetTabStripModel()->GetActiveWebContents());
+    TakeKeys();
+  }
+
+  ~Little() override {
+    if (views::FocusManager* focus = browser_view_->GetFocusManager()) {
+      focus->UnregisterAccelerators(this);
+    }
+    browser_->GetTabStripModel()->RemoveObserver(this);
+    if (toolbar_) {
+      toolbar_->RemoveObserver(this);
+    }
+    GetApp()->little_closed(id_);
+    [bar_ removeFromSuperview];
+  }
+
+ private:
+  // Lays the bar over the toolbar, from the window's top, where AppKit keeps it as the window
+  // changes size.
+  void Place() {
+    if (!browser_view_->GetWidget()) {
+      return;
+    }
+    NSView* frame = browser_view_->GetWidget()
+                        ->GetNativeWindow()
+                        .GetNativeNSWindow()
+                        .contentView.superview;
+    int bottom = toolbar_ && toolbar_->GetVisible()
+                     ? toolbar_->ConvertRectToWidget(toolbar_->GetLocalBounds()).bottom()
+                     : 0;
+    bar_.hidden = bottom == 0;
+    bar_.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
+    bar_.frame = NSMakeRect(0, frame.bounds.size.height - bottom,
+                            frame.bounds.size.width, bottom);
+  }
+
+  // Tells the app the page the window shows, its address and its title. Its permission prompts
+  // are the app's, below the bar: Chrome's would show in the toolbar under it.
+  void Show(content::WebContents* contents) {
+    Observe(contents);
+    if (auto* manager = contents ? permissions::PermissionRequestManager::FromWebContents(
+                                       contents)
+                                 : nullptr) {
+      manager->set_view_factory_for_testing(base::BindRepeating(&Prompt::Create));
+    }
+    Report();
+  }
+
+  void Report() {
+    content::WebContents* contents = web_contents();
+    if (!contents) {
+      return;
+    }
+    GetApp()->little_changed(id_, IdOf(contents),
+                             contents->GetLastCommittedURL().spec().c_str(),
+                             base::UTF16ToUTF8(contents->GetTitle()).c_str());
+  }
+
+  // Chrome's keys for its address and for opening a file edit the page's address and move the
+  // page into a Space instead, as in the CEF build's.
+  void TakeKeys() {
+    views::FocusManager* focus = browser_view_->GetFocusManager();
+    if (!focus) {
+      return;
+    }
+    for (auto [command, name] :
+         {std::pair{IDC_FOCUS_LOCATION, "edit-url"},
+          std::pair{IDC_OPEN_FILE, "open-little-in-space"}}) {
+      const ui::Accelerator* accelerator =
+          AcceleratorsCocoa::GetInstance()->GetAcceleratorForCommand(command);
+      if (accelerator) {
+        keys_[*accelerator] = name;
+        focus->RegisterAccelerator(*accelerator,
+                                   ui::AcceleratorManager::kHighPriority, this);
+      }
+    }
+  }
+
+  // ui::AcceleratorTarget:
+  bool AcceleratorPressed(const ui::Accelerator& accelerator) override {
+    auto key = keys_.find(accelerator);
+    if (key == keys_.end()) {
+      return false;
+    }
+    if (accelerator.IsRepeat()) {
+      return true;
+    }
+    return GetApp()->window_command(id_, key->second.c_str());
+  }
+  bool CanHandleAccelerators() const override { return true; }
+
+  // TabStripModelObserver:
+  void OnTabStripModelChanged(TabStripModel* tabs,
+                              const TabStripModelChange& change,
+                              const TabStripSelectionChange& selection) override {
+    if (change.type() == TabStripModelChange::kReplaced ||
+        selection.active_tab_changed()) {
+      Show(tabs->GetActiveWebContents());
+    }
+  }
+
+  // content::WebContentsObserver:
+  void TitleWasSet(content::NavigationEntry*) override { Report(); }
+  void DidFinishNavigation(content::NavigationHandle* navigation) override {
+    if (navigation->IsInPrimaryMainFrame() && navigation->HasCommitted()) {
+      Report();
+    }
+  }
+
+  // views::ViewObserver:
+  void OnViewBoundsChanged(views::View*) override { Place(); }
+  void OnViewVisibilityChanged(views::View*, views::View*, bool) override {
+    Place();
+  }
+  void OnViewIsDeleting(views::View* view) override {
+    view->RemoveObserver(this);
+    toolbar_ = nullptr;
+  }
+
+  raw_ptr<BrowserView> browser_view_;
+  raw_ptr<BrowserWindowInterface> browser_;
+  const int32_t id_;
+  raw_ptr<views::View> toolbar_ = nullptr;
+  NSView* __strong bar_ = nil;
+  std::map<ui::Accelerator, std::string> keys_;
+};
+
+std::map<BrowserWindowInterface*, std::unique_ptr<Little>>& Littles() {
+  static base::NoDestructor<
+      std::map<BrowserWindowInterface*, std::unique_ptr<Little>>>
+      littles;
+  return *littles;
+}
+
 // ArbaleteEngine (arbalete/app.h):
 
 Window* Find(int32_t window) {
@@ -1141,11 +1314,37 @@ void ShowPanes(int32_t window,
                      stacked);
 }
 
+void OpenLittle(int32_t window, const char* url) {
+  Window* open = Find(window);
+  if (!open) {
+    return;
+  }
+  NavigateParams params(open->browser()->GetProfile(), GURL(url),
+                        ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
+  params.disposition = WindowOpenDisposition::kNewPopup;
+  // The CEF build's size for a Little Arbalete window's page.
+  params.window_features.bounds = gfx::Rect(768, 554);
+  Navigate(&params);
+}
+
 constexpr ArbaleteEngine kEngine = {
     &OpenPage,    &Post,     &RunExtensionAction, &ActivatePage, &ClosePage,
     &ArrangePages, &RestorePage, &GoPage,         &PageCanGo,    &ReloadPage,
     &StopPage,    &LoadPage, &FocusPage,          &MovePage,     &CancelDownload,
-    &AnswerPermission, &ShowPanes};
+    &AnswerPermission, &ShowPanes, &OpenLittle};
+
+// Whether the app started, with the first window it drives.
+bool& Started() {
+  static bool started = false;
+  return started;
+}
+
+// A popup window of a page or of the app, not incognito, once the app started: a Little Arbalete
+// window.
+bool IsLittleWindow(const BrowserWindowInterface* browser) {
+  return browser->GetType() == BrowserWindowInterface::TYPE_POPUP &&
+         !browser->GetProfile()->IsOffTheRecord() && Started();
+}
 
 // Waits for the browser view to be in its window, which Chrome makes once the view exists.
 class Pending : public views::ViewObserver {
@@ -1165,7 +1364,12 @@ class Pending : public views::ViewObserver {
   }
 
   static void Attach(BrowserView* browser_view) {
-    Windows()[browser_view->browser()] = std::make_unique<Window>(browser_view);
+    BrowserWindowInterface* browser = browser_view->browser();
+    if (IsArbaleteWindow(browser)) {
+      Windows()[browser] = std::make_unique<Window>(browser_view);
+    } else {
+      Littles()[browser] = std::make_unique<Little>(browser_view);
+    }
   }
 };
 
@@ -1181,9 +1385,8 @@ void InitWindow(BrowserWindowInterface* browser) {
   if (!IsArbaleteWindow(browser) || !GetApp()) {
     return;
   }
-  static bool started = false;
-  if (!started) {
-    started = true;
+  if (!Started()) {
+    Started() = true;
     GetApp()->start(&kEngine);
   }
   // From the first window on, before its view shows: a page it opens at once may download.
@@ -1194,7 +1397,8 @@ void InitWindow(BrowserWindowInterface* browser) {
 }
 
 void AttachToBrowserView(BrowserView* browser_view) {
-  if (!IsArbaleteWindow(browser_view->browser()) || !GetApp()) {
+  BrowserWindowInterface* browser = browser_view->browser();
+  if (!(IsArbaleteWindow(browser) || IsLittleWindow(browser)) || !GetApp()) {
     return;
   }
   if (browser_view->GetWidget()) {
@@ -1216,6 +1420,7 @@ std::optional<gfx::Rect> ActivePane(const BrowserView* browser_view,
 
 void DetachFromWindow(BrowserWindowInterface* browser) {
   Windows().erase(browser);
+  Littles().erase(browser);
 }
 
 }  // namespace arbalete

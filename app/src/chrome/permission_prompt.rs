@@ -3,6 +3,8 @@
 //! Chrome asks it for the requests of each tab that shows, and takes them back as the tab hides,
 //! so a window shows the prompt of the tab it shows. Chrome keeps the user's decisions.
 //!
+//! A Little Arbalete window shows its page's below its bar.
+//!
 //! Not ported yet: asking before a page opens another app, and the prompts of a split's pages.
 
 use crate::engine::{self, Page, Window};
@@ -38,7 +40,8 @@ thread_local! {
 /// forever.
 pub fn asked(page: Page, id: u32, site: String, asks: &str) {
     let named: Option<Vec<_>> = asks.split(',').map(Permission::from_key).collect();
-    let (Some(asks), Some(window)) = (named, crate::tabs::window_of(page)) else {
+    let window = crate::tabs::window_of(page).or_else(|| crate::little::window_of(page));
+    let (Some(asks), Some(window)) = (named, window) else {
         // Once Chrome is done making the prompt.
         engine::post(move || engine::answer_permission(id, false));
         return;
@@ -106,9 +109,14 @@ pub fn sync(window: Window) {
         &detail.to_string(),
     );
     let frame = shown.and_then(|_| {
-        let (_, _, sidebar) = ui::size(window)?;
+        let room = ui::size(window)?;
         let height = HEIGHTS.with_borrow(|heights| heights.get(&window).copied());
-        Some([sidebar + INSET, INSET, WIDTH, height.unwrap_or_default()])
+        Some([
+            room.left + INSET,
+            room.top + INSET,
+            WIDTH,
+            height.unwrap_or_default(),
+        ])
     });
     ui::place(window, "permission", frame);
 }
