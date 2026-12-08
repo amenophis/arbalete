@@ -34,6 +34,7 @@
 #include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/extensions/extension_view_host.h"
 #include "chrome/browser/extensions/extension_view_host_factory.h"
+#include "chrome/browser/file_select_helper.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/resource_coordinator/lifecycle_unit_state.mojom.h"
 #include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
@@ -70,10 +71,15 @@
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/download_item_utils.h"
 #include "content/public/browser/download_manager.h"
+#include "content/public/browser/file_select_listener.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/navigation_throttle.h"
+#include "content/public/browser/navigation_throttle_registry.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/reload_type.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_delegate.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
 #include "extensions/browser/extension_action.h"
@@ -82,6 +88,8 @@
 #include "extensions/browser/extension_registry_observer.h"
 #include "extensions/common/extension.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
+#include "third_party/blink/public/mojom/choosers/file_chooser.mojom.h"
+#include "third_party/blink/public/mojom/window_features/window_features.mojom.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/gfx/image/image.h"
@@ -91,6 +99,7 @@
 #include "ui/views/view_class_properties.h"
 #include "ui/views/view_observer.h"
 #include "ui/views/widget/widget.h"
+#include "url/origin.h"
 
 namespace arbalete {
 
@@ -118,6 +127,9 @@ struct App {
   decltype(&arbalete_engine_little_opened) little_opened;
   decltype(&arbalete_engine_little_changed) little_changed;
   decltype(&arbalete_engine_little_closed) little_closed;
+  decltype(&arbalete_engine_peek_placed) peek_placed;
+  decltype(&arbalete_engine_peek_changed) peek_changed;
+  decltype(&arbalete_engine_peek_link) peek_link;
 };
 
 // The app, loaded rather than linked, as Chromium links its own Rust standard library: from the
@@ -160,7 +172,10 @@ const App* GetApp() {
         !find(app->page_clicked, "arbalete_engine_page_clicked") ||
         !find(app->little_opened, "arbalete_engine_little_opened") ||
         !find(app->little_changed, "arbalete_engine_little_changed") ||
-        !find(app->little_closed, "arbalete_engine_little_closed")) {
+        !find(app->little_closed, "arbalete_engine_little_closed") ||
+        !find(app->peek_placed, "arbalete_engine_peek_placed") ||
+        !find(app->peek_changed, "arbalete_engine_peek_changed") ||
+        !find(app->peek_link, "arbalete_engine_peek_link")) {
       LOG(ERROR) << "Arbalete: " << path << " is not the app this Chromium takes";
       delete app;
       return nullptr;
@@ -656,6 +671,190 @@ class Panes : public views::ViewObserver {
   base::WeakPtrFactory<Panes> weak_factory_{this};
 };
 
+// Peek, like Arc's: a link's page over the window, in a card the app draws around it. The page is
+// no tab: a WebContents of the window's profile outside the tab strip, hosted in a view of its own
+// over the room, as the split's other pages (Panes).
+class Peek : public content::WebContentsDelegate, public views::ViewObserver {
+ public:
+  // `close` closes it, as its page asks.
+  Peek(BrowserView* browser_view, int32_t window, const GURL& url,
+       base::RepeatingClosure close)
+      : browser_view_(browser_view),
+        window_(window),
+        close_(std::move(close)),
+        room_(browser_view->multi_contents_view()),
+        contents_(content::WebContents::Create(content::WebContents::CreateParams(
+            browser_view->browser()->GetProfile()))) {
+    contents_->SetDelegate(this);
+    if (room_) {
+      room_->AddObserver(this);
+      auto view = std::make_unique<views::WebView>(
+          browser_view->browser()->GetProfile());
+      view->SetProperty(views::kViewIgnoredByLayoutKey, true);
+      view->SetWebContents(contents_.get());
+      view_ = room_->AddChildView(std::move(view));
+    }
+    content::NavigationController::LoadURLParams params(url);
+    params.transition_type = ui::PAGE_TRANSITION_LINK;
+    contents_->GetController().LoadURLWithParams(params);
+    Place();
+    contents_->Focus();
+  }
+
+  ~Peek() override {
+    contents_->SetDelegate(nullptr);
+    if (room_) {
+      room_->RemoveObserver(this);
+      view_->SetWebContents(nullptr);
+      room_->RemoveChildViewT(view_.ExtractAsDangling());
+    }
+  }
+
+  // It goes from the window and tells the app at once; its page is destroyed later, as this may
+  // run within one of its page's own calls, like a key that shows another tab.
+  static void Close(std::unique_ptr<Peek> peek) {
+    if (!peek) {
+      return;
+    }
+    peek->contents_->SetDelegate(nullptr);
+    if (peek->view_) {
+      peek->view_->SetVisible(false);
+    }
+    GetApp()->peek_placed(peek->window_, false, 0, 0, 0, 0);
+    base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE,
+                                                                  std::move(peek));
+  }
+
+  // Back, forward, reload or stop, from its bar (arbalete/app.h's peek_page).
+  void Go(int32_t action) {
+    content::NavigationController& history = contents_->GetController();
+    switch (action) {
+      case 0:
+      case 1:
+        if (history.CanGoToOffset(action == 0 ? -1 : 1)) {
+          history.GoToOffset(action == 0 ? -1 : 1);
+        }
+        break;
+      case 2:
+        history.Reload(content::ReloadType::NORMAL, /*check_for_repost=*/true);
+        break;
+      case 3:
+        contents_->Stop();
+        break;
+    }
+  }
+
+ private:
+  // Like Arc's: 80% of the room's width, centered on it, 12 points from the window's top and
+  // bottom, its page below the app's bar.
+  void Place() {
+    if (!room_ || !room_->GetWidget()) {
+      return;
+    }
+    constexpr int kMargin = 12;
+    constexpr int kBar = 32;
+    gfx::Rect room = room_->ConvertRectToWidget(room_->GetLocalBounds());
+    int height = room_->GetWidget()->GetRootView()->height();
+    gfx::Rect card(room.x() + room.width() / 10, kMargin, room.width() * 4 / 5,
+                   std::max(height - 2 * kMargin, kBar));
+    view_->SetBoundsRect(gfx::Rect(card.x() - room.x(),
+                                   card.y() + kBar - room.y(), card.width(),
+                                   card.height() - kBar));
+    GetApp()->peek_placed(window_, true, card.x(), card.y(), card.width(),
+                          card.height());
+  }
+
+  void Report() {
+    content::NavigationController& history = contents_->GetController();
+    GetApp()->peek_changed(window_, contents_->GetVisibleURL().spec().c_str(),
+                           history.CanGoBack(), history.CanGoForward(),
+                           contents_->IsLoading());
+  }
+
+  // content::WebContentsDelegate:
+  // What loads in it loads there; its links elsewhere open as a tab's would, from the window.
+  content::WebContents* OpenURLFromTab(
+      content::WebContents* source,
+      const content::OpenURLParams& params,
+      base::OnceCallback<void(content::NavigationHandle&)> callback) override {
+    if (params.disposition == WindowOpenDisposition::kCurrentTab) {
+      source->GetController().LoadURLWithParams(
+          content::NavigationController::LoadURLParams(params));
+      return source;
+    }
+    NavigateParams navigate(browser_view_->browser(), params.url,
+                            params.transition);
+    navigate.FillNavigateParamsFromOpenURLParams(params);
+    Navigate(&navigate);
+    return navigate.navigated_or_inserted_contents;
+  }
+  // Its popups, like a sign-in's, open as a tab's would; those the user did not ask for go.
+  content::WebContents* AddNewContents(
+      content::WebContents*,
+      std::unique_ptr<content::WebContents> new_contents,
+      const GURL& target_url,
+      WindowOpenDisposition disposition,
+      const blink::mojom::WindowFeatures& window_features,
+      bool user_gesture,
+      bool* was_blocked) override {
+    if (!user_gesture) {
+      if (was_blocked) {
+        *was_blocked = true;
+      }
+      return nullptr;
+    }
+    NavigateParams navigate(browser_view_->browser(), std::move(new_contents));
+    navigate.source_contents = contents_.get();
+    navigate.url = target_url;
+    navigate.disposition = disposition;
+    navigate.window_features = window_features;
+    navigate.user_gesture = user_gesture;
+    Navigate(&navigate);
+    return nullptr;
+  }
+  void RunFileChooser(content::RenderFrameHost* frame,
+                      scoped_refptr<content::FileSelectListener> listener,
+                      const blink::mojom::FileChooserParams& params) override {
+    FileSelectHelper::RunFileChooser(frame, std::move(listener), params);
+  }
+  // The page closes itself.
+  void CloseContents(content::WebContents*) override { close_.Run(); }
+  void NavigationStateChanged(content::WebContents*,
+                              content::InvalidateTypes) override {
+    Report();
+  }
+  void LoadingStateChanged(content::WebContents*, bool) override { Report(); }
+  // The window's keys, Chrome's and the app's, as from a tab's page.
+  content::KeyboardEventProcessingResult PreHandleKeyboardEvent(
+      content::WebContents*,
+      const input::NativeWebKeyboardEvent& event) override {
+    return browser_view_->PreHandleKeyboardEvent(event);
+  }
+  bool HandleKeyboardEvent(content::WebContents*,
+                           const input::NativeWebKeyboardEvent& event) override {
+    return browser_view_->HandleKeyboardEvent(event);
+  }
+
+  // views::ViewObserver:
+  void OnViewBoundsChanged(views::View*) override {
+    if (view_ && view_->GetVisible()) {
+      Place();
+    }
+  }
+  void OnViewIsDeleting(views::View* view) override {
+    view->RemoveObserver(this);
+    room_ = nullptr;
+    view_ = nullptr;
+  }
+
+  raw_ptr<BrowserView> browser_view_;
+  const int32_t window_;
+  base::RepeatingClosure close_;
+  raw_ptr<MultiContentsView> room_;
+  std::unique_ptr<content::WebContents> contents_;
+  raw_ptr<views::WebView> view_ = nullptr;
+};
+
 class Window;
 
 std::map<BrowserWindowInterface*, std::unique_ptr<Window>>& Windows() {
@@ -708,6 +907,7 @@ class Window : public TabStripModelObserver,
   }
 
   ~Window() override {
+    Peek::Close(std::move(peek_));
     if (views::FocusManager* focus = browser_view_->GetFocusManager()) {
       focus->UnregisterAccelerators(this);
     }
@@ -724,6 +924,28 @@ class Window : public TabStripModelObserver,
   int32_t id() const { return id_; }
   BrowserWindowInterface* browser() { return browser_; }
   Panes& panes() { return panes_; }
+
+  // Shows `url` in Peek, in place of what it showed.
+  void OpenPeek(const GURL& url) {
+    Peek::Close(std::move(peek_));
+    peek_ = std::make_unique<Peek>(
+        browser_view_, id_, url,
+        base::BindRepeating(&Window::ClosePeek, weak_factory_.GetWeakPtr()));
+  }
+
+  // Closes Peek, the keyboard going back to the page under it.
+  void ClosePeek() {
+    if (!peek_) {
+      return;
+    }
+    Peek::Close(std::move(peek_));
+    if (content::WebContents* active =
+            browser_->GetTabStripModel()->GetActiveWebContents()) {
+      active->Focus();
+    }
+  }
+
+  Peek* peek() { return peek_.get(); }
 
   // What Chrome's toolbar button does: runs the action on the active tab, which grants the
   // extension the tab (activeTab), and shows its popup at the sidebar's right edge. Views only
@@ -790,15 +1012,18 @@ class Window : public TabStripModelObserver,
              toView:content.superview];
   }
 
-  // Chrome's keys for a new tab and for its address open the Command Bar instead: taken
-  // before Chrome's, which go through the same focus manager at normal priority.
+  // Chrome's keys for a new tab and for its address open the Command Bar instead, and while Peek
+  // shows, its keys for closing a tab and opening a file close Peek and keep its page in a tab:
+  // taken before Chrome's, which go through the same focus manager at normal priority.
   void TakeKeys() {
     views::FocusManager* focus = browser_view_->GetFocusManager();
     if (!focus) {
       return;
     }
     for (auto [command, name] : {std::pair{IDC_NEW_TAB, "show-overlay"},
-                                 std::pair{IDC_FOCUS_LOCATION, "edit-url"}}) {
+                                 std::pair{IDC_FOCUS_LOCATION, "edit-url"},
+                                 std::pair{IDC_CLOSE_TAB, "close-peek"},
+                                 std::pair{IDC_OPEN_FILE, "keep-peek"}}) {
       const ui::Accelerator* accelerator =
           AcceleratorsCocoa::GetInstance()->GetAcceleratorForCommand(command);
       if (accelerator) {
@@ -813,6 +1038,10 @@ class Window : public TabStripModelObserver,
   bool AcceleratorPressed(const ui::Accelerator& accelerator) override {
     auto key = keys_.find(accelerator);
     if (key == keys_.end()) {
+      return false;
+    }
+    bool for_peek = key->second == "close-peek" || key->second == "keep-peek";
+    if (for_peek && !peek_) {
       return false;
     }
     // Held down, the key would open the Command Bar again and again, clearing what is typed.
@@ -882,6 +1111,10 @@ class Window : public TabStripModelObserver,
       default:
         break;
     }
+    // Peek goes as another page shows: Chrome would show that one over it.
+    if (selection.active_tab_changed()) {
+      ClosePeek();
+    }
     // When the active tab closes, the app shows the tab its sidebar picks, not Chrome's.
     if (selection.active_tab_changed() && selection.new_tab && !active_closed) {
       GetApp()->page_activated(id_, IdOf(selection.new_tab));
@@ -917,11 +1150,13 @@ class Window : public TabStripModelObserver,
   raw_ptr<views::View> anchor_ = nullptr;
   NSView* __strong sidebar_ = nil;
   Panes panes_{browser_, browser_view_->multi_contents_view()};
+  std::unique_ptr<Peek> peek_;
   // The app's commands Chrome's keys run instead of Chrome's own (TakeKeys).
   std::map<ui::Accelerator, std::string> keys_;
   base::ScopedObservation<extensions::ExtensionRegistry,
                           extensions::ExtensionRegistryObserver>
       registry_observation_{this};
+  base::WeakPtrFactory<Window> weak_factory_{this};
 };
 
 // A Little Arbalete window: Chrome's popup window, which a page or the app opens, with the app's
@@ -1327,11 +1562,32 @@ void OpenLittle(int32_t window, const char* url) {
   Navigate(&params);
 }
 
+void OpenPeek(int32_t window, const char* url) {
+  Window* open = Find(window);
+  if (open && !Closing(open->browser())) {
+    open->OpenPeek(GURL(url));
+  }
+}
+
+void ClosePeek(int32_t window) {
+  if (Window* open = Find(window)) {
+    open->ClosePeek();
+  }
+}
+
+void PeekPage(int32_t window, int32_t action) {
+  Window* open = Find(window);
+  if (open && open->peek()) {
+    open->peek()->Go(action);
+  }
+}
+
 constexpr ArbaleteEngine kEngine = {
     &OpenPage,    &Post,     &RunExtensionAction, &ActivatePage, &ClosePage,
     &ArrangePages, &RestorePage, &GoPage,         &PageCanGo,    &ReloadPage,
     &StopPage,    &LoadPage, &FocusPage,          &MovePage,     &CancelDownload,
-    &AnswerPermission, &ShowPanes, &OpenLittle};
+    &AnswerPermission, &ShowPanes, &OpenLittle, &OpenPeek, &ClosePeek,
+    &PeekPage};
 
 // Whether the app started, with the first window it drives.
 bool& Started() {
@@ -1373,7 +1629,61 @@ class Pending : public views::ViewObserver {
   }
 };
 
+// Whether the app shows `url` in Peek, rather than the tab of `contents` opening it: a link clicked
+// with ⇧ (`shift`), or one the user follows to another site, which the app shows in Peek from a
+// pinned tab or a favorite.
+bool AskPeek(content::WebContents* contents, const GURL& url, bool shift) {
+  tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents(contents);
+  if (!tab || !GetApp() || !url.SchemeIsHTTPOrHTTPS() ||
+      !Windows().contains(tab->GetBrowserWindowInterface())) {
+    return false;
+  }
+  return GetApp()->peek_link(IdOf(tab), url.spec().c_str(), shift);
+}
+
+// A link the user follows to another site, which the app may show in Peek instead.
+class PeekThrottle : public content::NavigationThrottle {
+ public:
+  using content::NavigationThrottle::NavigationThrottle;
+
+  ThrottleCheckResult WillStartRequest() override {
+    content::NavigationHandle& navigation = *navigation_handle();
+    content::WebContents* contents = navigation.GetWebContents();
+    const url::Origin& current =
+        contents->GetPrimaryMainFrame()->GetLastCommittedOrigin();
+    bool link = navigation.IsInPrimaryMainFrame() &&
+                navigation.IsRendererInitiated() &&
+                navigation.HasUserGesture() &&
+                ui::PageTransitionCoreTypeIs(navigation.GetPageTransition(),
+                                             ui::PAGE_TRANSITION_LINK) &&
+                !(navigation.GetPageTransition() &
+                  ui::PAGE_TRANSITION_FORWARD_BACK);
+    if (!link || current.opaque() ||
+        current.IsSameOriginWith(navigation.GetURL()) ||
+        !AskPeek(contents, navigation.GetURL(), /*shift=*/false)) {
+      return PROCEED;
+    }
+    return CANCEL_AND_IGNORE;
+  }
+
+  const char* GetNameForLogging() override { return "ArbaletePeekThrottle"; }
+};
+
 }  // namespace
+
+bool OpenInPeek(content::WebContents* source,
+                const content::OpenURLParams& params) {
+  // Not the context menu's "Open Link in New Window", which the browser starts.
+  return source && params.is_renderer_initiated &&
+         params.disposition == WindowOpenDisposition::kNewWindow &&
+         params.user_gesture && AskPeek(source, params.url, /*shift=*/true);
+}
+
+void AddThrottles(content::NavigationThrottleRegistry& registry) {
+  if (Started()) {
+    registry.AddThrottle(std::make_unique<PeekThrottle>(registry));
+  }
+}
 
 bool IsArbaleteWindow(const BrowserWindowInterface* browser) {
   // An incognito window stays Chrome's: nothing of it goes into the app's model.

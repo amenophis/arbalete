@@ -47,6 +47,27 @@ unsafe extern "C" {
     fn arbalete_ui_chrome_little_bar(search: *const c_char);
     fn arbalete_ui_chrome_watch_links(open: extern "C" fn(url: *const c_char) -> bool);
     fn arbalete_ui_little_hotkey(on: bool) -> bool;
+    fn arbalete_ui_chrome_peek(window: i32, shown: bool, x: f64, y: f64, width: f64, height: f64);
+    fn arbalete_ui_chrome_peek_bar(
+        window: i32,
+        url: *const c_char,
+        back: bool,
+        forward: bool,
+        loading: bool,
+    );
+}
+
+/// Shows Peek's card, its bar and controls, at `card`, `[x, y, width, height]` in the window's
+/// points from its top left corner, around the engine's page; or takes them away.
+pub fn peek(window: Window, card: Option<[f64; 4]>) {
+    let [x, y, width, height] = card.unwrap_or_default();
+    unsafe { arbalete_ui_chrome_peek(window.id(), card.is_some(), x, y, width, height) };
+}
+
+/// Gives Peek's bar its page's address, and whether it can go back or forward and loads.
+pub fn peek_bar(window: Window, url: &str, [back, forward, loading]: [bool; 3]) {
+    let Ok(url) = CString::new(url) else { return };
+    unsafe { arbalete_ui_chrome_peek_bar(window.id(), url.as_ptr(), back, forward, loading) };
 }
 
 /// Fills the window's sidebar view, an `NSView` that lives as long as the window.

@@ -37,6 +37,9 @@ pub struct Engine {
         stacked: bool,
     ),
     open_little: unsafe extern "C" fn(window: i32, url: *const c_char),
+    open_peek: unsafe extern "C" fn(window: i32, url: *const c_char),
+    close_peek: unsafe extern "C" fn(window: i32),
+    peek_page: unsafe extern "C" fn(window: i32, action: i32),
 }
 
 static ENGINE: OnceLock<&'static Engine> = OnceLock::new();
@@ -129,6 +132,31 @@ pub fn open_little(window: Window, url: &str) {
     if let Ok(url) = CString::new(url) {
         unsafe { (engine().open_little)(window.0, url.as_ptr()) };
     }
+}
+
+/// Shows `url` in Peek over `window`, in its profile, in place of what Peek showed: a page of its
+/// own, outside the window's tabs, which then reports where its card shows.
+pub fn open_peek(window: Window, url: &str) {
+    if let Ok(url) = CString::new(url) {
+        unsafe { (engine().open_peek)(window.0, url.as_ptr()) };
+    }
+}
+
+/// Closes `window`'s Peek and its page, which then reports it went.
+pub fn close_peek(window: Window) {
+    unsafe { (engine().close_peek)(window.0) };
+}
+
+/// Moves `window`'s Peek's page back or forward, reloads it or stops it.
+pub fn peek_page(window: Window, action: crate::command::PeekAction) {
+    use crate::command::PeekAction;
+    let action = match action {
+        PeekAction::Back => 0,
+        PeekAction::Forward => 1,
+        PeekAction::Reload => 2,
+        PeekAction::Stop => 3,
+    };
+    unsafe { (engine().peek_page)(window.0, action) };
 }
 
 impl Page {
@@ -353,6 +381,44 @@ pub unsafe extern "C" fn arbalete_engine_little_changed(
 #[unsafe(no_mangle)]
 pub extern "C" fn arbalete_engine_little_closed(window: i32) {
     crate::little::closed(Window(window));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn arbalete_engine_peek_placed(
+    window: i32,
+    shown: bool,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) {
+    let card = shown.then_some([x, y, width, height]);
+    crate::peek::placed(Window(window), card);
+}
+
+/// # Safety
+/// `url` is a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn arbalete_engine_peek_changed(
+    window: i32,
+    url: *const c_char,
+    back: bool,
+    forward: bool,
+    loading: bool,
+) {
+    let url = unsafe { text(url) };
+    crate::peek::changed(Window(window), url, [back, forward, loading]);
+}
+
+/// # Safety
+/// `url` is a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn arbalete_engine_peek_link(
+    page: i32,
+    url: *const c_char,
+    shift: bool,
+) -> bool {
+    crate::peek::link(Page(page), unsafe { text(url) }, shift)
 }
 
 #[unsafe(no_mangle)]

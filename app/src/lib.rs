@@ -23,6 +23,8 @@ mod little;
 mod menu;
 #[path = "chrome/overlay.rs"]
 mod overlay;
+#[path = "chrome/peek.rs"]
+mod peek;
 #[path = "chrome/permission_prompt.rs"]
 mod permission_prompt;
 // What sites ask for, of which Chrome's prompt asks for all but the screen, which its picker does.

@@ -50,6 +50,9 @@ private final class PeekLabel: ObservableObject {
 private final class PeekCard: NSView {
     let bar: NSView
     let page: NSView
+    /// Whether clicks where its page shows go to the views under it: on the //chrome engine,
+    /// which shows the page there itself, under the card.
+    var passesPage = false
 
     init(bar: NSView, page: NSView) {
         self.bar = bar
@@ -66,6 +69,11 @@ private final class PeekCard: NSView {
 
     override var isFlipped: Bool { true }
 
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let view = super.hitTest(point)
+        return passesPage && (view === page || view === self) ? nil : view
+    }
+
     override func layout() {
         super.layout()
         bar.frame = NSRect(x: 0, y: 0, width: bounds.width, height: peekBar)
@@ -78,6 +86,10 @@ private final class PeekCard: NSView {
 final class PeekChrome {
     private let parent: NSWindow
     private let catcher: Overlay
+    private let clicks = Catcher()
+    /// Whether the card's page is the //chrome engine's, under the card rather than in it: clicks
+    /// there go to it, and the card shows at once.
+    private let pageUnder: Bool
     /// Its card, which its page is drawn in.
     private let card: Overlay
     let page = PageHost()
@@ -92,9 +104,9 @@ final class PeekChrome {
     /// Fades the page under it back, or brings it forward again.
     var fade: (Bool) -> Void = { _ in }
 
-    init(in parent: NSWindow, model: AppModel) {
+    init(in parent: NSWindow, model: AppModel, pageUnder: Bool = false) {
         self.parent = parent
-        let clicks = Catcher()
+        self.pageUnder = pageUnder
         clicks.closed = { model.run("close-peek") }
         // Over the whole window, as it changes size too.
         clicks.autoresizingMask = [.width, .height]
@@ -102,7 +114,9 @@ final class PeekChrome {
         let bar = NSHostingView(rootView: PeekBar(model: model, page: state))
         bar.sizingOptions = []
         bar.safeAreaRegions = []
-        card = Overlay(view: PeekCard(bar: bar, page: page))
+        let cardView = PeekCard(bar: bar, page: page)
+        cardView.passesPage = pageUnder
+        card = Overlay(view: cardView)
         let labelHost = NSHostingView(rootView: PeekLabelView(label: labelText))
         labelHost.safeAreaRegions = []
         self.labelHost = labelHost
@@ -148,6 +162,7 @@ final class PeekChrome {
             return
         }
         let showing = !self.card.isVisible
+        clicks.hole = pageUnder ? card : nil
         catcher.place(in: parent, content.bounds)
         self.card.place(in: parent, card)
         self.card.view.needsLayout = true
@@ -159,6 +174,8 @@ final class PeekChrome {
                 width: peekControl, height: peekControl * 3 + controlsSpacing * 2))
         guard showing else { return }
         fade(true)
+        // The engine's page shows at its place at once.
+        if pageUnder { return }
         // Like Arc's, it grows from the link clicked, under the pointer.
         let mouse = parent.mouseLocationOutsideOfEventStream
         grow(from: NSPoint(x: mouse.x, y: content.bounds.height - mouse.y))
@@ -215,6 +232,13 @@ final class PeekChrome {
 /// Over the window behind Peek: a click closes it.
 private final class Catcher: NSView {
     var closed: () -> Void = {}
+    /// Where clicks go to the views under it, in its superview's points: the card.
+    var hole: NSRect?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if let hole, hole.contains(point) { return nil }
+        return super.hitTest(point)
+    }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) { closed() }

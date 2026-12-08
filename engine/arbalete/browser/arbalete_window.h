@@ -14,6 +14,12 @@
 class BrowserView;
 class BrowserWindowInterface;
 
+namespace content {
+class NavigationThrottleRegistry;
+struct OpenURLParams;
+class WebContents;
+}  // namespace content
+
 namespace arbalete {
 
 // Whether Arbalete's interface replaces Chrome's in the window: in normal windows, not in
@@ -31,6 +37,15 @@ void AttachToBrowserView(BrowserView* browser_view);
 // split of Arbalete's; none otherwise, where Chrome lays it out.
 std::optional<gfx::Rect> ActivePane(const BrowserView* browser_view,
                                     const gfx::Rect& area);
+
+// Whether the link the tab `source` opens in a new window, clicked with ⇧, shows in Peek instead,
+// which the app then opens: Chrome's own navigation then stops.
+bool OpenInPeek(content::WebContents* source,
+                const content::OpenURLParams& params);
+
+// Adds Arbalete's throttle to a navigation: the app shows a link the user follows from a pinned
+// tab or a favorite to another site in Peek, rather than the tab following it.
+void AddThrottles(content::NavigationThrottleRegistry& registry);
 
 // Before the window goes.
 void DetachFromWindow(BrowserWindowInterface* browser);
