@@ -8,6 +8,8 @@ mod downloads;
 mod engine;
 mod extensions;
 #[cfg(target_os = "macos")]
+mod files;
+#[cfg(target_os = "macos")]
 mod mac;
 mod menu;
 mod motion;

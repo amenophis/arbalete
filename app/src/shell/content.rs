@@ -201,7 +201,7 @@ pub(crate) fn before_download(
 pub(crate) fn download_updated(item: &DownloadInfo, control: Option<DownloadControl>) {
     let Some(id) = DOWNLOADS.with_borrow(|list| {
         list.iter()
-            .find(|download| download.cef_id == Some(item.id))
+            .find(|download| download.engine_id == Some(item.id))
             .map(|download| download.id)
     }) else {
         return;

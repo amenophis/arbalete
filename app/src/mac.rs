@@ -22,7 +22,7 @@ use objc2_app_kit::{
     NSWindowDidBecomeKeyNotification, NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
 };
 use objc2_foundation::{
-    NSAppleEventDescriptor, NSAppleEventManager, NSArray, NSData, NSDataBase64DecodingOptions,
+    NSAppleEventDescriptor, NSAppleEventManager, NSData, NSDataBase64DecodingOptions,
     NSNotification, NSNotificationCenter, NSNumber, NSOperationQueue, NSProcessInfo,
     NSProcessInfoPowerStateDidChangeNotification, NSRect, NSString, NSURL, ns_string,
 };
@@ -1684,11 +1684,6 @@ pub fn confirm_open_app(site: &str, app: &str) -> bool {
     alert.runModal() == NSAlertFirstButtonReturn
 }
 
-/// Opens a file with its default app.
-pub fn open_file(path: &std::path::Path) {
-    NSWorkspace::sharedWorkspace().openURL(&file_url(path));
-}
-
 /// The name of the app macOS opens `url` with, like "Claude" for a `claude://` link; none
 /// without one.
 pub fn app_for_url(url: &str) -> Option<String> {
@@ -1703,16 +1698,6 @@ pub fn open_in_app(url: &str) {
     if let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) {
         NSWorkspace::sharedWorkspace().openURL(&url);
     }
-}
-
-/// Shows a file selected in a Finder window.
-pub fn show_file(path: &std::path::Path) {
-    let urls = NSArray::from_retained_slice(&[file_url(path)]);
-    NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&urls);
-}
-
-fn file_url(path: &std::path::Path) -> Retained<NSURL> {
-    NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()))
 }
 
 /// How far down the main window the pointer is, in points, if over it.
