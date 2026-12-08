@@ -708,3 +708,27 @@ even out two of them. Not ported yet: the handles that resize the panes, the pan
 pane's outline, dropping a tab onto the page to split it, adding a pane from the Command Bar, the toast
 for a full split, and Chrome's sad tab for a crashed page beside the active one. A page beside the active
 one is a background tab to Chrome: its permission prompts wait until it is selected.
+
+## 16. Little Arbalete (step 4)
+
+A Little Arbalete window is Chrome's popup window, the kind a page opens with `window.open`, with no
+new patch: an extension's `windows.create` makes an app's popup, which stays Chrome's. Chrome makes it, with its tab and what a tab has:
+the page's opener, which a sign-in popup sends its result to, its keys, and the extensions seeing it
+as a window, its tab their active one while it has the focus. The engine lays the CEF build's bar over
+its toolbar and title bar (`little_opened`, an `NSView` for it), and tells the app the page it shows
+(`little_changed`). Chrome's toolbar stays under the bar, which takes its height, 35 points rather
+than the CEF build's 46: Chrome lays the page out below it. Chrome's keys for the address edit the
+page's address in the bar's Command Bar instead, and ⌘O moves the page into a Space. The page's
+permission prompts are the app's, below the bar, as section 14's: Chrome's would show in the toolbar
+under it. The app opens a window with `open_little`, Chrome's navigation to a new popup. Moving the
+page into a Space is Chrome's move of a tab to another window (`move_page`): the page keeps its state,
+and Chrome closes the window it leaves.
+
+The links other apps ask to open go where URL Routing sends them, a Little Arbalete window or a tab.
+The app takes the Apple event that Chrome's own handler would open in a tab of its last window, once
+AppKit has installed its own handler at launch; while the app has no window, Chrome opens one for it. The Command Bar opening a window is the CEF build's,
+and so is ⌥⌘N, which opens it from any app as the settings say.
+
+Not ported yet: opening the page again in another profile, the extensions' menu, ⌥⌘N while the app has
+no window, and the setting for ⌥⌘N, read once at launch. A link that comes as Chrome launches, before
+its first window, still opens in a tab, Chrome's way.
