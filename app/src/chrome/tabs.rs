@@ -402,6 +402,13 @@ pub fn command(window: Window, command: Command) {
         Command::Rename(id, name) => update(|app| {
             let _ = app.sidebar.rename(id, &name);
         }),
+        // The shown page's; Chrome's own keys for them act on its active tab, the same page.
+        Command::Back => with(App::shown).map_or((), |page| page.go(-1)),
+        Command::Forward => with(App::shown).map_or((), |page| page.go(1)),
+        Command::GoInHistory(offset) => with(App::shown).map_or((), |page| page.go(offset)),
+        Command::Reload => with(App::shown).map_or((), |page| page.reload(false)),
+        Command::ForceReload => with(App::shown).map_or((), |page| page.reload(true)),
+        Command::Stop => with(App::shown).map_or((), Page::stop),
         Command::OpenPinnedExtension(id, button) => {
             engine::run_extension_action(window, &id, button.y);
         }
@@ -411,6 +418,13 @@ pub fn command(window: Window, command: Command) {
 }
 
 impl App {
+    /// The page the window shows: the displayed Space's selected tab's, or a stray in front.
+    fn shown(&self) -> Option<Page> {
+        let tab = self.sidebar.displayed().selected;
+        tab.and_then(|tab| self.pages.get(&tab).copied())
+            .or(self.front)
+    }
+
     /// The model's tab of a page.
     fn tab_mut(&mut self, page: Page) -> Option<&mut arbalete_core::sidebar::Tab> {
         let tab = *self.tabs.get(&page)?;
@@ -672,15 +686,12 @@ fn state_json(app: &App) -> serde_json::Value {
             })
         },
     };
-    let shown = displayed
-        .selected
-        .and_then(|tab| app.pages.get(&tab))
-        .or(app.front.as_ref());
+    let shown = app.shown();
     json!({
         "page": {
-            "loading": shown.is_some_and(|page| app.loading.contains(page)),
-            "canGoBack": false,
-            "canGoForward": false,
+            "loading": shown.is_some_and(|page| app.loading.contains(&page)),
+            "canGoBack": shown.is_some_and(|page| page.can_go(-1)),
+            "canGoForward": shown.is_some_and(|page| page.can_go(1)),
         },
         "toolbar": false,
         "incognito": false,
