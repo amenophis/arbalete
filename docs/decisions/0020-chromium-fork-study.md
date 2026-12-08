@@ -641,3 +641,12 @@ What a day of browsing asks of the window, beyond driving its tabs from the side
   one, and switches to an open tab, then gives the page the keyboard back. History pages, the search
   engine's suggestions, site searches, the tab switcher and `arb://` addresses are not ported yet. The
   interface grows by `load_page`, `focus_page` and `window_command`.
+- **The sidebar's menus** are the CEF build's native menus, shown at the pointer from a module both
+  engines share (`app/src/popup_menu.rs`), each giving it what runs the item picked. On //chrome the
+  commands an item runs wait until the menu is gone. What the menus of tabs, folders, favorites and Spaces
+  do with the model alone is ported: duplicating, closing the tabs beside, new folders and renaming, a
+  folder made a Space, a Space made a folder, the pinned address, removing a favorite or a Space, and
+  dragging Spaces into another order. Closing a tab and dragging rows within or between Spaces were ported
+  with the tabs. What needs a part of the window not ported yet, like splits, muting,
+  profiles, GitHub folders, themes, the library and closed tabs to reopen, does nothing yet. The interface
+  does not grow.
