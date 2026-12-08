@@ -630,3 +630,7 @@ What a day of browsing asks of the window, beyond driving its tabs from the side
 - **Discards Chrome or an extension starts** reach the model: the sidebar shows the tab as not loaded.
   `WasDiscarded` reports both kinds, a discard in place and, on macOS, one that replaces the tab's
   contents, to the new contents' observer. `page_discarded` is the interface's call.
+- **Back, forward and reload** from the sidebar's buttons act on the shown page, whose history and loading
+  the sidebar shows; Chrome's own keys act on the active tab, which is the shown one. The interface grows by
+  `go_page`, `page_can_go`, `reload_page` and `stop_page`. Chrome reports a title only as it changes, none
+  going back to an entry, so each committed navigation reads the title again.
