@@ -32,9 +32,21 @@ unsafe extern "C" {
         window: i32,
         width: *mut f64,
         height: *mut f64,
-        sidebar: *mut f64,
+        left: *mut f64,
+        top: *mut f64,
     ) -> bool;
     fn arbalete_ui_chrome_sidebar_closed(window: i32);
+    fn arbalete_ui_chrome_activate(window: i32);
+    fn arbalete_ui_chrome_little(
+        window: i32,
+        view: *mut c_void,
+        send: extern "C" fn(window: u32, command: *const c_char),
+    );
+    fn arbalete_ui_chrome_little_event(window: i32, name: *const c_char, detail: *const c_char);
+    fn arbalete_ui_chrome_little_closed(window: i32);
+    fn arbalete_ui_chrome_little_bar(search: *const c_char);
+    fn arbalete_ui_chrome_watch_links(open: extern "C" fn(url: *const c_char) -> bool);
+    fn arbalete_ui_little_hotkey(on: bool) -> bool;
 }
 
 /// Fills the window's sidebar view, an `NSView` that lives as long as the window.
@@ -44,6 +56,62 @@ pub fn attach(window: Window, view: *mut c_void) {
 
 pub fn closed(window: Window) {
     unsafe { arbalete_ui_chrome_sidebar_closed(window.id()) };
+}
+
+/// Brings the window to the front, with the keyboard.
+pub fn activate(window: Window) {
+    unsafe { arbalete_ui_chrome_activate(window.id()) };
+}
+
+/// Fills a Little Arbalete window's bar view, an `NSView` that lives as long as the window.
+pub fn attach_little(window: Window, view: *mut c_void) {
+    unsafe { arbalete_ui_chrome_little(window.id(), view, send_command) };
+}
+
+pub fn little_closed(window: Window) {
+    unsafe { arbalete_ui_chrome_little_closed(window.id()) };
+}
+
+/// Sends a Little Arbalete window's bar an event, by its name and its JSON detail.
+pub fn send_little(window: Window, name: &str, detail: &str) {
+    let (Ok(name), Ok(detail)) = (CString::new(name), CString::new(detail)) else {
+        return;
+    };
+    unsafe { arbalete_ui_chrome_little_event(window.id(), name.as_ptr(), detail.as_ptr()) };
+}
+
+/// Shows the Command Bar that opens a Little Arbalete window, searching with `search`, a search
+/// engine's name and url as JSON.
+pub fn show_little_bar(search: &str) {
+    if let Ok(search) = CString::new(search) {
+        unsafe { arbalete_ui_chrome_little_bar(search.as_ptr()) };
+    }
+}
+
+/// Registers ⌥⌘N to open Little Arbalete from any app, or unregisters it.
+pub fn little_hotkey(on: bool) {
+    unsafe { arbalete_ui_little_hotkey(on) };
+}
+
+/// Takes the links other apps ask to open, which Chrome would open in a tab of its last window:
+/// they open where URL Routing sends them (little::open_link), Chrome's way while the app has no
+/// window.
+pub fn watch_links() {
+    unsafe { arbalete_ui_chrome_watch_links(open_link) };
+}
+
+/// Opens a link from another app; false leaves it to Chrome, which opens a window for it.
+extern "C" fn open_link(url: *const c_char) -> bool {
+    if crate::tabs::focused_window().is_none() {
+        return false;
+    }
+    let url = unsafe { CStr::from_ptr(url) }
+        .to_string_lossy()
+        .into_owned();
+    if crate::links::opens_from_another_app(&url) {
+        engine::post(move || crate::little::open_link(&url));
+    }
+    true
 }
 
 /// Sends the window's sidebar an event, by its name and its JSON detail.
@@ -91,13 +159,28 @@ pub fn place(window: Window, surface: &str, frame: Option<[i32; 4]>) {
     };
 }
 
-/// The window's size, and its sidebar's width, 0 while hidden, in points.
-pub fn size(window: Window) -> Option<(i32, i32, i32)> {
-    let (mut width, mut height, mut sidebar) = (0.0, 0.0, 0.0);
-    let known =
-        unsafe { arbalete_ui_chrome_size(window.id(), &mut width, &mut height, &mut sidebar) };
+/// The window's size, and where its page starts: after its sidebar, 0 while hidden, and below a
+/// Little Arbalete window's bar; in points.
+pub fn size(window: Window) -> Option<Room> {
+    let (mut width, mut height, mut left, mut top) = (0.0, 0.0, 0.0, 0.0);
+    let known = unsafe {
+        arbalete_ui_chrome_size(window.id(), &mut width, &mut height, &mut left, &mut top)
+    };
     #[allow(clippy::cast_possible_truncation)]
-    known.then_some((width as i32, height as i32, sidebar as i32))
+    known.then_some(Room {
+        width: width as i32,
+        height: height as i32,
+        left: left as i32,
+        top: top as i32,
+    })
+}
+
+/// A window's size, and where its page starts, in points (size).
+pub struct Room {
+    pub width: i32,
+    pub height: i32,
+    pub left: i32,
+    pub top: i32,
 }
 
 /// A command from a window's sidebar, as JSON (app/src/command.rs). Run once the interface's
@@ -112,7 +195,13 @@ extern "C" fn send_command(window: u32, command: *const c_char) {
         }
     };
     let window = Window::of(window.cast_signed());
-    engine::post(move || crate::tabs::command(window, command));
+    engine::post(move || {
+        if crate::little::is_little(window) {
+            crate::little::command(window, command);
+        } else {
+            crate::tabs::command(window, command);
+        }
+    });
 }
 
 /// The file behind a url of the app's UI, a tab's cached icon, for the interface to load; null
@@ -146,8 +235,8 @@ pub extern "C" fn arbalete_free_string(string: *mut c_char) {
 }
 
 // What the interface tells of the windows it makes itself (app/macos/Bridge.h). Chrome makes
-// the windows here, and the Little Arbalete and Picture in Picture ones are not ported yet:
-// there is nothing to tell.
+// the windows here, Little Arbalete's included, and the Picture in Picture ones are not ported
+// yet: there is nothing to tell.
 
 #[unsafe(no_mangle)]
 pub extern "C" fn arbalete_window_resized(_window: u32) {}

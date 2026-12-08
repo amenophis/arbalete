@@ -24,6 +24,7 @@ use crate::ui;
 use arbalete_core::favicon;
 use arbalete_core::sidebar::{Error, NodeId, NodeKind, ProfileId, Sidebar, SpaceId, Tab, View};
 use arbalete_core::store;
+use arbalete_core::url_routing::Destination;
 use serde_json::json;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -74,11 +75,13 @@ struct Shown {
     overlay: Option<Overlay>,
 }
 
-/// What `open` is opening, which the page it opens is claimed for.
-#[derive(Clone, Copy)]
+/// What `open` is opening, or `take_little` moving, which the page is claimed for.
 enum Opening {
     Tab(NodeId),
     Stray,
+    /// A Little Arbalete window's page, on its address and with its title, which joins a Space,
+    /// the displayed one without.
+    Little(Option<SpaceId>, String, String),
 }
 
 thread_local! {
@@ -185,7 +188,14 @@ pub fn window_opened(window: Window, sidebar: *mut c_void) {
         app.open.len() == 1
     });
     ui::attach(window, sidebar);
-    if !first {
+    if first {
+        // ⌥⌘N opens Little Arbalete from any app, as the settings in the data directory say:
+        // not without one, as in a scratch copy.
+        let settings =
+            data_dir().map(|dir| crate::settings::load(&dir.join(crate::settings::FILE_NAME)));
+        ui::little_hotkey(settings.is_some_and(|settings| settings.little_hotkey));
+        ui::watch_links();
+    } else {
         show_overlay(window, false);
     }
     changed();
@@ -309,11 +319,102 @@ pub fn page_opened(window: Window, page: Page, _opener: Option<Page>) {
                 app.pages.insert(tab, page);
                 app.tabs.insert(page, tab);
             }
+            Some(Opening::Little(space, url, title)) => {
+                // A new tab of the Space, shown, as the CEF build's, in the view of the window
+                // Chrome moved the page into.
+                app.view(window);
+                let space = space.unwrap_or(app.sidebar.displayed().id);
+                let Ok(tab) = app.sidebar.open_tab(space, &url) else {
+                    app.strays.insert(page, url);
+                    return;
+                };
+                if let Some(tab) = app.sidebar.tab_mut(tab) {
+                    tab.title = title;
+                }
+                app.pages.insert(tab, page);
+                app.tabs.insert(page, tab);
+                app.front = None;
+                app.select(tab);
+            }
             Some(Opening::Stray) | None => {
                 app.strays.insert(page, String::new());
             }
         }
     });
+}
+
+/// Moves a Little Arbalete window's page, on `url`, into the focused window, as a tab of
+/// `space`, the displayed one without, shown: Chrome then closes the Little Arbalete window it
+/// leaves. False if no window takes it.
+pub fn take_little(page: Page, url: &str, title: &str, space: Option<SpaceId>) -> bool {
+    let Some(window) = focused_window() else {
+        return false;
+    };
+    let opening = Opening::Little(space, url.to_string(), title.to_string());
+    OPENING.set(Some(opening));
+    engine::move_page(page, window);
+    // Unclaimed if Chrome kept the page where it was, in another profile, say.
+    OPENING.take().is_none()
+}
+
+/// The window the user acts in, or else the first the app drives.
+pub fn focused_window() -> Option<Window> {
+    with(|app| {
+        app.focused
+            .or_else(|| app.open.first().map(|shown| shown.window))
+    })
+}
+
+/// What a Little Arbalete window's bar names: the focused window's displayed Space, which "Open
+/// in" moves its page into, the Spaces its chevron offers, and the search engine of the displayed
+/// Space's profile; none without a window.
+pub fn little_spaces() -> Option<(serde_json::Value, serde_json::Value, serde_json::Value)> {
+    let window = focused_window()?;
+    with_mut(|app| {
+        // The focused window's view, read without leaving the one the app was in.
+        let viewing = app.viewing;
+        app.view(window);
+        let sidebar = &app.sidebar;
+        let space = sidebar.displayed();
+        let spaces: Vec<_> = sidebar
+            .spaces()
+            .iter()
+            .map(|s| json!({ "id": s.id, "title": s.title, "emoji": s.emoji }))
+            .collect();
+        let engine = sidebar
+            .profiles()
+            .iter()
+            .find(|p| p.id == space.profile)
+            .map(|p| p.search_engine)
+            .unwrap_or_default();
+        let names = (
+            json!({ "title": space.title, "emoji": space.emoji }),
+            json!(spaces),
+            json!({ "name": engine.name(), "url": engine.url() }),
+        );
+        if let Some(viewing) = viewing {
+            app.view(viewing);
+        }
+        Some(names)
+    })
+}
+
+/// Where URL Routing sends a link from another app.
+pub fn destination(url: &str) -> Destination {
+    with(|app| app.sidebar.url_routing().destination(url))
+}
+
+/// Opens a link from another app in a new tab of the focused window, in `space` or the Space it
+/// shows, and brings the window to the front.
+pub fn open_from_app(space: Option<SpaceId>, url: &str) {
+    let Some(window) = focused_window() else {
+        return;
+    };
+    if let Some(space) = space {
+        command(window, Command::ShowSpace(space));
+    }
+    command(window, Command::Open(url.to_string()));
+    ui::activate(window);
 }
 
 pub fn page_activated(window: Window, page: Page) {
@@ -453,6 +554,9 @@ pub fn extension_actions_changed(window: Window, actions: Vec<ExtensionAction>) 
 /// What `window`'s keys ask, a command by its name (engine::Window's keys); false if the app
 /// does not drive the window.
 pub fn window_command(window: Window, name: &str) -> bool {
+    if crate::little::is_little(window) {
+        return crate::little::window_command(window, name);
+    }
     if !with(|app| app.drives(window)) {
         return false;
     }
@@ -731,6 +835,14 @@ pub fn command(window: Window, command: Command) {
         Command::OpenPinnedExtension(id, button) => {
             engine::run_extension_action(window, &id, button.y);
         }
+        Command::NewLittle(None) => {
+            if let Some((_, _, search)) = little_spaces() {
+                ui::show_little_bar(&search.to_string());
+            }
+        }
+        Command::NewLittle(Some(url)) => crate::little::open_link(&url),
+        Command::OpenInLittle(url) => crate::little::open(window, &url),
+        Command::SearchLittle(text) => crate::little::search(window, "little", &text),
         // The rest is not ported to //chrome yet.
         _ => {}
     }

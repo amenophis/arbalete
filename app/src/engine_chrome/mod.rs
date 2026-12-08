@@ -36,6 +36,7 @@ pub struct Engine {
         count: i32,
         stacked: bool,
     ),
+    open_little: unsafe extern "C" fn(window: i32, url: *const c_char),
 }
 
 static ENGINE: OnceLock<&'static Engine> = OnceLock::new();
@@ -120,6 +121,14 @@ pub fn show_panes(window: Window, pages: &[Page], parts: &[f64], stacked: bool) 
     let count = i32::try_from(ids.len().min(parts.len())).unwrap_or_default();
     let (pages, parts) = (ids.as_ptr(), parts.as_ptr());
     unsafe { (engine().show_panes)(window.0, pages, parts, count, stacked) };
+}
+
+/// Opens a Little Arbalete window on `url`, in `window`'s profile: Chrome's popup window, which
+/// then reports it opened.
+pub fn open_little(window: Window, url: &str) {
+    if let Ok(url) = CString::new(url) {
+        unsafe { (engine().open_little)(window.0, url.as_ptr()) };
+    }
 }
 
 impl Page {
@@ -319,6 +328,31 @@ pub unsafe extern "C" fn arbalete_engine_permission_asked(
 #[unsafe(no_mangle)]
 pub extern "C" fn arbalete_engine_page_clicked(page: i32) {
     crate::tabs::page_clicked(Page(page));
+}
+
+/// # Safety
+/// `bar` is an `NSView` that lives as long as the window.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn arbalete_engine_little_opened(window: i32, bar: *mut c_void) {
+    crate::little::opened(Window(window), bar);
+}
+
+/// # Safety
+/// `url` and `title` are NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn arbalete_engine_little_changed(
+    window: i32,
+    page: i32,
+    url: *const c_char,
+    title: *const c_char,
+) {
+    let (url, title) = unsafe { (text(url), text(title)) };
+    crate::little::changed(Window(window), Page(page), url, title);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn arbalete_engine_little_closed(window: i32) {
+    crate::little::closed(Window(window));
 }
 
 #[unsafe(no_mangle)]

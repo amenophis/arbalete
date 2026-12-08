@@ -69,6 +69,9 @@ typedef struct {
                      const double* parts,
                      int32_t count,
                      bool stacked);
+  // Opens a Little Arbalete window on `url`, in the window's profile: Chrome's popup window,
+  // which then reports it opened.
+  void (*open_little)(int32_t window, const char* url);
 } ArbaleteEngine;
 
 // What Chromium calls in the app.
@@ -131,6 +134,18 @@ void arbalete_engine_permission_asked(int32_t page,
                                       const char* asks);
 // The prompt went: answered, or taken back.
 void arbalete_engine_permission_gone(uint32_t prompt);
+
+// A Little Arbalete window opened: a popup window of a page or of the app. `bar`, an NSView,
+// covers its toolbar and title bar, and lives as long as the window. Its keys ask for commands
+// through arbalete_engine_window_command: "edit-url" and "open-little-in-space".
+void arbalete_engine_little_opened(int32_t window, void* bar);
+// The Little Arbalete window shows `page`, at `url`, titled `title`: as it opens, and as its page
+// commits a navigation or changes its title.
+void arbalete_engine_little_changed(int32_t window,
+                                    int32_t page,
+                                    const char* url,
+                                    const char* title);
+void arbalete_engine_little_closed(int32_t window);
 
 // The extensions with an action in the window's profile, each by its id and name.
 void arbalete_engine_extension_actions(int32_t window,

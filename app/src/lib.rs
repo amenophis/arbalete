@@ -16,6 +16,9 @@ mod downloads_ui;
 mod engine;
 mod files;
 // The sidebar's menus, of which this engine runs the items its commands do.
+mod links;
+#[path = "chrome/little.rs"]
+mod little;
 #[allow(dead_code)]
 mod menu;
 #[path = "chrome/overlay.rs"]
