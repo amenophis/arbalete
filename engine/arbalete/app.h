@@ -61,6 +61,14 @@ typedef struct {
   void (*cancel_download)(uint32_t download);
   // Gives the site the user's answer to the permission prompt, which then goes.
   void (*answer_permission)(uint32_t prompt, bool allow);
+  // Shows the window's active page beside or above others, as a split: `count` pages in order,
+  // the active one among them, each taking its part of the room, the parts adding up to 1. Fewer
+  // than two pages shows the active one alone. Taken back as another tab activates.
+  void (*show_panes)(int32_t window,
+                     const int32_t* pages,
+                     const double* parts,
+                     int32_t count,
+                     bool stacked);
 } ArbaleteEngine;
 
 // What Chromium calls in the app.
@@ -110,6 +118,9 @@ void arbalete_engine_download_updated(uint32_t download,
                                       int64_t total,
                                       int64_t speed,
                                       int32_t state);
+
+// The user clicked in the page.
+void arbalete_engine_page_clicked(int32_t page);
 
 // The page asks the user, from its site `site`, for `asks`: Chromium's names for permissions,
 // like "camera_stream", separated by commas. The prompt shows while its tab shows: Chrome takes

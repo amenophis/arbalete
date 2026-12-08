@@ -14,7 +14,8 @@ and this engine is built beside it.
     window's sidebar view and the pages' changes, and runs what the app asks.
 - `patches/`: the changes to Chromium's own files, kept as few as possible. The
   `EmbedderBrowserWindowFeatures` hooks are Chromium's extension point for embedders (01–03);
-  `browser_view.cc` hides the toolbar (04).
+  `browser_view.cc` hides the toolbar (04); `multi_contents_view.cc` gives the active page its place
+  in a split of up to four pages (05).
 - `args.gn`: the build settings, with the proprietary codecs.
 - `build.sh`: fetches the tag, applies the engine and builds `chrome`.
 - `sign.sh`: signs the app built, as Arbalete's releases are signed today (decision 0006).

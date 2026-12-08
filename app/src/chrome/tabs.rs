@@ -208,6 +208,26 @@ fn load_session() -> store::Session {
     }
 }
 
+/// The user clicked in `page`: a page of the split its window shows becomes the selected one,
+/// once the click is done.
+pub fn page_clicked(page: Page) {
+    let Some(window) = window_of(page) else {
+        return;
+    };
+    let tab = with_mut(|app| {
+        if !app.view(window) {
+            return None;
+        }
+        let tab = *app.tabs.get(&page)?;
+        let selected = app.sidebar.displayed().selected?;
+        let row = app.sidebar.row_of(tab);
+        (tab != selected && row != tab && app.sidebar.row_of(selected) == row).then_some(tab)
+    });
+    if let Some(tab) = tab {
+        engine::post(move || command(window, Command::Select(tab)));
+    }
+}
+
 /// The window `page`'s tab is in.
 pub fn window_of(page: Page) -> Option<Window> {
     with(|app| app.located.get(&page).copied())
@@ -559,6 +579,73 @@ pub fn command(window: Window, command: Command) {
             let entries = with(|app| menu::tabs_menu(&app.sidebar, &tabs));
             crate::popup_menu::pop_up(entries, perform);
         }
+        // A split full stays as it is: the CEF build's toast that tells it is not ported.
+        Command::Split(tab, target, before) => update(|app| {
+            let _ = app.sidebar.split_beside(tab, target, before);
+        }),
+        Command::SplitDuplicate(tab, target, before) => update(|app| {
+            let _ = app.sidebar.split_duplicate(tab, target, before);
+        }),
+        Command::Separate(tab) => update(|app| {
+            let _ = app.sidebar.separate(tab);
+        }),
+        Command::SeparateAll(split) => update(|app| {
+            let _ = app.sidebar.separate_all(split);
+        }),
+        Command::CloseSplit(split) => update(|app| app.close_rows(|s| s.remove_split(split))),
+        Command::OpenInSplit(url) => {
+            hide_overlay(window);
+            update(|app| {
+                let beside = app.sidebar.displayed().selected;
+                app.open(&url);
+                if let (Some(beside), Some(tab)) = (beside, app.sidebar.displayed().selected) {
+                    let _ = app.sidebar.split(tab, beside);
+                }
+            });
+        }
+        Command::SwitchPane(next) => update(|app| {
+            let Some(selected) = app.sidebar.displayed().selected else {
+                return;
+            };
+            let row = app.sidebar.row_of(selected);
+            let Some(split) = app.sidebar.node(row).filter(|_| row != selected) else {
+                return;
+            };
+            let tabs = split.children.clone();
+            if let Some(index) = tabs.iter().position(|&tab| tab == selected) {
+                let step = if next { 1 } else { tabs.len() - 1 };
+                app.select(tabs[(index + step) % tabs.len()]);
+            }
+        }),
+        Command::ClosePane => update(|app| {
+            let selected = app.sidebar.displayed().selected;
+            if selected.is_some_and(|tab| app.sidebar.row_of(tab) != tab) {
+                app.close(selected, false);
+            }
+        }),
+        Command::FlipPanes(split) => update(|app| {
+            let split = split.or_else(|| {
+                let selected = app.sidebar.displayed().selected?;
+                Some(app.sidebar.row_of(selected)).filter(|&row| row != selected)
+            });
+            if let Some(split) = split {
+                let stacked = app.sidebar.split_layout(split).stacked;
+                let _ = app.sidebar.set_split_stacked(split, !stacked);
+            }
+        }),
+        Command::EvenPanes(index) => update(|app| {
+            let Some(selected) = app.sidebar.displayed().selected else {
+                return;
+            };
+            let split = app.sidebar.row_of(selected);
+            let mut factors = app.sidebar.split_layout(split).factors;
+            if split != selected && index + 1 < factors.len() {
+                let pair = factors[index] + factors[index + 1];
+                factors[index] = pair / 2.0;
+                factors[index + 1] = pair / 2.0;
+                let _ = app.sidebar.set_split_factors(split, &factors);
+            }
+        }),
         Command::DuplicateRow(id) => update(|app| {
             let _ = app.sidebar.duplicate_below(id);
         }),
@@ -1066,10 +1153,54 @@ fn show(window: Window, take: bool) -> Option<Page> {
         })
         .or_else(|| open(window, Opening::Stray, "about:blank")),
     };
+    // The split's pages first: a page moved here becomes the active one.
+    let (pages, parts, stacked) = shown
+        .and_then(|page| split_pages(window, page, take))
+        .unwrap_or_default();
     if let Some(page) = shown {
         engine::activate_page(page);
     }
+    engine::show_panes(window, &pages, &parts, stacked);
     shown
+}
+
+/// The pages of the split `page`'s tab is in, in order, opened if they have none and taken from
+/// another window if `take`, with their parts of the room and whether one above the other; none
+/// for a tab alone, or a split another window shows a page of.
+fn split_pages(window: Window, page: Page, take: bool) -> Option<(Vec<Page>, Vec<f64>, bool)> {
+    let (tabs, layout) = with(|app| {
+        let tab = *app.tabs.get(&page)?;
+        let row = app.sidebar.row_of(tab);
+        // A tab's row is its split, or the tab itself.
+        let split = app.sidebar.node(row).filter(|_| row != tab)?;
+        Some((split.children.clone(), app.sidebar.split_layout(row)))
+    })?;
+    let mut pages = Vec::new();
+    for tab in tabs {
+        let (loaded, url) = with(|app| {
+            let NodeKind::Tab(node) = &app.sidebar.node(tab)?.kind else {
+                return None;
+            };
+            Some((app.pages.get(&tab).copied(), node.url.clone()))
+        })?;
+        let pane = match loaded {
+            Some(pane) if with(|app| app.located.get(&pane) == Some(&window)) => pane,
+            Some(pane) if take => {
+                take_page(pane, window);
+                pane
+            }
+            Some(_) => return None,
+            None => open(window, Opening::Tab(tab), &url)?,
+        };
+        pages.push(pane);
+    }
+    // Showing a discarded page loads it.
+    with_mut(|app| {
+        for pane in &pages {
+            app.discarded.remove(pane);
+        }
+    });
+    Some((pages, layout.factors, layout.stacked))
 }
 
 /// Moves a page to `window` from its own, which then shows nothing of it: like a Space without
