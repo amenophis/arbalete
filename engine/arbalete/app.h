@@ -39,6 +39,9 @@ typedef struct {
                         const int32_t* pages,
                         int32_t count,
                         int32_t pinned);
+  // Adds an unloaded tab at the end of the window's tabs, on `url` with `title`, discarded as
+  // Chrome discards a tab: its page, or 0 for a window that is gone. Showing it loads it.
+  int32_t (*restore_page)(int32_t window, const char* url, const char* title);
 } ArbaleteEngine;
 
 // What Chromium calls in the app.

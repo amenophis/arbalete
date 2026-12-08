@@ -18,6 +18,8 @@ pub struct Engine {
     activate_page: unsafe extern "C" fn(page: i32),
     close_page: unsafe extern "C" fn(page: i32),
     arrange_pages: unsafe extern "C" fn(window: i32, pages: *const i32, count: i32, pinned: i32),
+    restore_page:
+        unsafe extern "C" fn(window: i32, url: *const c_char, title: *const c_char) -> i32,
 }
 
 static ENGINE: OnceLock<&'static Engine> = OnceLock::new();
@@ -49,6 +51,14 @@ pub struct Page(i32);
 pub fn open_page(window: Window, url: &str) -> Option<Page> {
     let url = CString::new(url).ok()?;
     let page = unsafe { (engine().open_page)(window.0, url.as_ptr()) };
+    (page != 0).then_some(Page(page))
+}
+
+/// Adds an unloaded tab at the end of `window`'s tabs, on `url` with `title`, discarded as Chrome
+/// discards a tab; none for a window that is gone. Showing it loads it.
+pub fn restore_page(window: Window, url: &str, title: &str) -> Option<Page> {
+    let (url, title) = (CString::new(url).ok()?, CString::new(title).ok()?);
+    let page = unsafe { (engine().restore_page)(window.0, url.as_ptr(), title.as_ptr()) };
     (page != 0).then_some(Page(page))
 }
 
