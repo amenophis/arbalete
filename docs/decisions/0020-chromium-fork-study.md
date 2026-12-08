@@ -606,10 +606,19 @@ window's `TabStripModel`, with no new patch:
   shows.
 - **The C interface** grows by `activate_page`, `close_page` and `arrange_pages` one way, and a page's
   opener, activation, loading and icon the other.
+- **Unloaded tabs are discarded tabs** (decision 0004): every tab of the model is a tab of the window. One
+  not loaded is added as session restore adds a background tab (`chrome::AddRestoredTab`, its address and
+  title, nothing loaded) and discarded as Chrome discards one (`TabLifecycleUnitExternal::DiscardTab`), so
+  extensions see it as `discarded`; showing it loads it in place. `restore_page` is the interface's call.
+- **The session** is saved to the CEF build's store soon after each change and when the window closes, and
+  restored at launch, in `ARBALETE_DATA_DIR` only until this engine ships. The setting not to restore the
+  Today tabs is not ported yet.
 
 Checked in a hidden copy on a scratch profile and data directory, with a generated session and a probe
 extension: only the selected tab loads at startup; switching Spaces, selecting a Today tab, a pinned tab
 and a favorite activate the right tab, with the tab strip in sidebar order and pinned as the model says;
 a link opening a new tab, and an extension's `tabs.create`, `tabs.update` and `tabs.remove`, show in the
-sidebar. Not driven yet: windows after the first, closing from the sidebar's button (shown on hover only,
+sidebar. At startup only the selected tab requests its page, the extension sees the others as discarded,
+switching to a Space loads its tab in place, and a relaunch restores the saved session, a tab an
+extension opened included. Not driven yet: windows after the first, closing from the sidebar's button (shown on hover only,
 not reached in a hidden copy), dragging, the menus, back, forward and reload, and the Command Bar.
