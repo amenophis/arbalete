@@ -1580,6 +1580,9 @@ struct TabRow: View {
             // Like Arc's, a double-click renames it, without delaying a click to select it.
             if NSApp.currentEvent?.clickCount == 2 { model.renaming = tab.id }
         }
+        // VoiceOver selects it as a click does.
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { model.run("select", tab.id) }
         .onHover { hovered = $0 }
         .rightClick {
             // Several tabs selected at once share one menu.
