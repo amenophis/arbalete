@@ -64,6 +64,9 @@ void arbalete_engine_page_title_changed(int32_t page, const char* title);
 void arbalete_engine_page_url_changed(int32_t page, const char* url);
 // The page started loading, or stopped.
 void arbalete_engine_page_loading(int32_t page, bool loading);
+// The page was unloaded as Chrome discards a tab, by Chrome, an extension or `restore_page`:
+// showing it, or a reload, loads it again.
+void arbalete_engine_page_discarded(int32_t page);
 // The page's icon, from `url`: a PNG of `size` bytes.
 void arbalete_engine_page_favicon(int32_t page,
                                   const char* url,
