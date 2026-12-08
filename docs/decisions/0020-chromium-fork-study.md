@@ -634,3 +634,10 @@ What a day of browsing asks of the window, beyond driving its tabs from the side
   the sidebar shows; Chrome's own keys act on the active tab, which is the shown one. The interface grows by
   `go_page`, `page_can_go`, `reload_page` and `stop_page`. Chrome reports a title only as it changes, none
   going back to an entry, so each committed navigation reads the title again.
+- **The Command Bar** is the CEF build's, above the page in a view beside Chrome's content view, whose hit
+  test would keep its clicks. Chrome's keys for a new tab and for the address open it instead: taken as
+  high-priority accelerators on the window's focus manager, before Chrome's, in the window the app drives
+  only; the File menu's items stay Chrome's. It opens an address or a search in a new tab or in the shown
+  one, and switches to an open tab, then gives the page the keyboard back. History pages, the search
+  engine's suggestions, site searches, the tab switcher and `arb://` addresses are not ported yet. The
+  interface grows by `load_page`, `focus_page` and `window_command`.
