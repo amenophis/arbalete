@@ -24,6 +24,8 @@ pub struct Engine {
     page_can_go: unsafe extern "C" fn(page: i32, offset: i32) -> bool,
     reload_page: unsafe extern "C" fn(page: i32, bypass_cache: bool),
     stop_page: unsafe extern "C" fn(page: i32),
+    load_page: unsafe extern "C" fn(page: i32, url: *const c_char),
+    focus_page: unsafe extern "C" fn(page: i32),
 }
 
 static ENGINE: OnceLock<&'static Engine> = OnceLock::new();
@@ -105,6 +107,18 @@ impl Page {
     pub fn stop(self) {
         unsafe { (engine().stop_page)(self.0) };
     }
+
+    /// Loads `url`, as typed in an address bar.
+    pub fn load(self, url: &str) {
+        if let Ok(url) = CString::new(url) {
+            unsafe { (engine().load_page)(self.0, url.as_ptr()) };
+        }
+    }
+
+    /// Gives the page the keyboard.
+    pub fn focus(self) {
+        unsafe { (engine().focus_page)(self.0) };
+    }
 }
 
 /// An extension with an action, which shows in the sidebar.
@@ -163,6 +177,16 @@ pub unsafe extern "C" fn arbalete_engine_window_opened(window: i32, sidebar: *mu
 #[unsafe(no_mangle)]
 pub extern "C" fn arbalete_engine_window_closed(window: i32) {
     crate::tabs::window_closed(Window(window));
+}
+
+/// # Safety
+/// `command` is a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn arbalete_engine_window_command(
+    window: i32,
+    command: *const c_char,
+) -> bool {
+    crate::tabs::window_command(Window(window), &unsafe { text(command) })
 }
 
 #[unsafe(no_mangle)]

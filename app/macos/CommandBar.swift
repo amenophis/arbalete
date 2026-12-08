@@ -241,10 +241,12 @@ final class CommandBar: ObservableObject {
         (app.switcherTile(dark: false), app.switcherTile(dark: true))
     }
 
+    /// The panel showing it above its window's page, while it is a window's (commandBarSurface).
+    weak var surface: Surface?
+
     /// Its panel shows above its window's page.
     var isShown: Bool {
-        little == nil
-            ? nativeWindows[app.window]?.surfaces["overlay"]?.isShown == true : littleShown
+        little == nil ? surface?.isShown == true : littleShown
     }
     private var height: CGFloat = 0
 
@@ -362,6 +364,11 @@ final class CommandBar: ObservableObject {
 
     /// Tells the app the bar's height, which it fits it to; the app sizes the tab switcher itself
     /// (place_switcher in app/src/shell/overlay.rs).
+    /// Asks the app to place it again, as its window or sidebar changes size.
+    func placeAgain() {
+        if isShown, height > 0 { app.run("overlay-height", Int(height)) }
+    }
+
     func sendHeight() {
         guard switching == nil else { return }
         let shown = min(rows.count, visibleRows)
@@ -408,7 +415,7 @@ final class CommandBar: ObservableObject {
         self.site = site
         glow = 1
         withAnimation(.easeOut(duration: 0.8)) { glow = 0 }
-        if little == nil, let surface = nativeWindows[app.window]?.surfaces["overlay"] {
+        if little == nil, let surface {
             surface.glow(NSColor(color(site.color)))
         }
         sendHeight()
@@ -920,6 +927,23 @@ struct ResultRow: View {
         && !window.frame.insetBy(dx: 6, dy: 6).contains(point)
 }
 
+/// The panel showing a window's Command Bar above its page, which the app places, shows and hides.
+@MainActor func commandBarSurface(for bar: CommandBar, in window: NSWindow) -> Surface {
+    // Measured on Arc's: rounded 12, edged like a panel, its shadow large and dropped.
+    let overlay = Surface(in: window, radius: 12) { CommandBarView(bar: bar) }
+    overlay.panelEdge()
+    overlay.shadow(opacity: 0.5, radius: 45, drop: 18)
+    // Like Arc's tab switcher, rounded 24.
+    bar.switched = { [weak overlay] in overlay?.radius = $0 ? 24 : 12 }
+    overlay.takesKeyboard = true
+    overlay.shown = { [weak bar] in
+        guard let field = bar?.field, field.currentEditor() == nil else { return }
+        field.window?.makeFirstResponder(field)
+    }
+    bar.surface = overlay
+    return overlay
+}
+
 /// Like Arc's, a click out of the Command Bar closes it, but on the window's edge, which resizes
 /// the window and keeps the bar: in the sidebar too, which does not take the keyboard from it.
 @MainActor func closeCommandBar(
@@ -942,6 +966,10 @@ struct CommandField: NSViewRepresentable {
         field.cell?.isScrollable = true
         field.cell?.wraps = false
         bar.field = field
+        // Made once the bar shows, after the surface focused it: it takes the keyboard then.
+        if bar.isShown {
+            DispatchQueue.main.async { [weak field] in field?.window?.makeFirstResponder(field) }
+        }
         return field
     }
 

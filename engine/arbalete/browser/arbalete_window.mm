@@ -26,6 +26,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
+#include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/extensions/extension_action_runner.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/extensions/extension_view_host.h"
@@ -37,6 +38,7 @@
 #include "chrome/browser/ui/browser_tabrestore.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/cocoa/accelerators_cocoa.h"
 #include "chrome/browser/ui/extensions/extension_popup_types.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
@@ -63,7 +65,10 @@
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_registry_observer.h"
 #include "extensions/common/extension.h"
+#include "ui/base/accelerators/accelerator.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/gfx/image/image.h"
+#include "ui/views/focus/focus_manager.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/view.h"
 #include "ui/views/view_observer.h"
@@ -78,6 +83,7 @@ struct App {
   decltype(&arbalete_engine_start) start;
   decltype(&arbalete_engine_window_opened) window_opened;
   decltype(&arbalete_engine_window_closed) window_closed;
+  decltype(&arbalete_engine_window_command) window_command;
   decltype(&arbalete_engine_page_opened) page_opened;
   decltype(&arbalete_engine_page_activated) page_activated;
   decltype(&arbalete_engine_page_title_changed) page_title_changed;
@@ -113,6 +119,7 @@ const App* GetApp() {
     if (!find(app->start, "arbalete_engine_start") ||
         !find(app->window_opened, "arbalete_engine_window_opened") ||
         !find(app->window_closed, "arbalete_engine_window_closed") ||
+        !find(app->window_command, "arbalete_engine_window_command") ||
         !find(app->page_opened, "arbalete_engine_page_opened") ||
         !find(app->page_activated, "arbalete_engine_page_activated") ||
         !find(app->page_title_changed, "arbalete_engine_page_title_changed") ||
@@ -227,7 +234,8 @@ std::map<BrowserWindowInterface*, std::unique_ptr<Window>>& Windows() {
 // A window the app drives: its sidebar's view, its tabs' pages and its extensions' actions.
 class Window : public TabStripModelObserver,
                public views::ViewObserver,
-               public extensions::ExtensionRegistryObserver {
+               public extensions::ExtensionRegistryObserver,
+               public ui::AcceleratorTarget {
  public:
   explicit Window(BrowserView* browser_view)
       : browser_view_(browser_view),
@@ -262,9 +270,13 @@ class Window : public TabStripModelObserver,
     registry_observation_.Observe(
         extensions::ExtensionRegistry::Get(browser_->GetProfile()));
     ReportActions();
+    TakeKeys();
   }
 
   ~Window() override {
+    if (views::FocusManager* focus = browser_view_->GetFocusManager()) {
+      focus->UnregisterAccelerators(this);
+    }
     browser_->GetTabStripModel()->RemoveObserver(this);
     if (column_) {
       column_->RemoveObserver(this);
@@ -339,6 +351,39 @@ class Window : public TabStripModelObserver,
                                r.width(), r.height())
              toView:content.superview];
   }
+
+  // Chrome's keys for a new tab and for its address open the Command Bar instead: taken
+  // before Chrome's, which go through the same focus manager at normal priority.
+  void TakeKeys() {
+    views::FocusManager* focus = browser_view_->GetFocusManager();
+    if (!focus) {
+      return;
+    }
+    for (auto [command, name] : {std::pair{IDC_NEW_TAB, "show-overlay"},
+                                 std::pair{IDC_FOCUS_LOCATION, "edit-url"}}) {
+      const ui::Accelerator* accelerator =
+          AcceleratorsCocoa::GetInstance()->GetAcceleratorForCommand(command);
+      if (accelerator) {
+        keys_[*accelerator] = name;
+        focus->RegisterAccelerator(*accelerator,
+                                   ui::AcceleratorManager::kHighPriority, this);
+      }
+    }
+  }
+
+  // ui::AcceleratorTarget:
+  bool AcceleratorPressed(const ui::Accelerator& accelerator) override {
+    auto key = keys_.find(accelerator);
+    if (key == keys_.end()) {
+      return false;
+    }
+    // Held down, the key would open the Command Bar again and again, clearing what is typed.
+    if (accelerator.IsRepeat()) {
+      return true;
+    }
+    return GetApp()->window_command(id_, key->second.c_str());
+  }
+  bool CanHandleAccelerators() const override { return true; }
 
   void ReportActions() {
     Profile* profile = browser_->GetProfile();
@@ -433,6 +478,8 @@ class Window : public TabStripModelObserver,
   raw_ptr<views::View> column_ = nullptr;
   raw_ptr<views::View> anchor_ = nullptr;
   NSView* __strong sidebar_ = nil;
+  // The app's commands Chrome's keys run instead of Chrome's own (TakeKeys).
+  std::map<ui::Accelerator, std::string> keys_;
   base::ScopedObservation<extensions::ExtensionRegistry,
                           extensions::ExtensionRegistryObserver>
       registry_observation_{this};
@@ -600,10 +647,28 @@ void StopPage(int32_t page) {
   }
 }
 
+// As typed in an address bar: the Command Bar's.
+void LoadPage(int32_t page, const char* url) {
+  content::WebContents* contents = ContentsOf(page);
+  if (!contents) {
+    return;
+  }
+  content::NavigationController::LoadURLParams params((GURL(url)));
+  params.transition_type = ui::PageTransitionFromInt(
+      ui::PAGE_TRANSITION_TYPED | ui::PAGE_TRANSITION_FROM_ADDRESS_BAR);
+  contents->GetController().LoadURLWithParams(params);
+}
+
+void FocusPage(int32_t page) {
+  if (content::WebContents* contents = ContentsOf(page)) {
+    contents->Focus();
+  }
+}
+
 constexpr ArbaleteEngine kEngine = {
     &OpenPage,    &Post,     &RunExtensionAction, &ActivatePage, &ClosePage,
     &ArrangePages, &RestorePage, &GoPage,         &PageCanGo,    &ReloadPage,
-    &StopPage};
+    &StopPage,    &LoadPage, &FocusPage};
 
 // Waits for the browser view to be in its window, which Chrome makes once the view exists.
 class Pending : public views::ViewObserver {

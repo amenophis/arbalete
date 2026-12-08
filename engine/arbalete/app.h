@@ -50,6 +50,10 @@ typedef struct {
   void (*reload_page)(int32_t page, bool bypass_cache);
   // Stops loading the page.
   void (*stop_page)(int32_t page);
+  // Loads `url` in the page.
+  void (*load_page)(int32_t page, const char* url);
+  // Gives the page the keyboard.
+  void (*focus_page)(int32_t page);
 } ArbaleteEngine;
 
 // What Chromium calls in the app.
@@ -61,6 +65,11 @@ void arbalete_engine_start(const ArbaleteEngine* engine);
 // and lives as long as the window.
 void arbalete_engine_window_opened(int32_t window, void* sidebar);
 void arbalete_engine_window_closed(int32_t window);
+// The window's keys ask for a command of the app's interface, by its name
+// (app/src/command.rs): "show-overlay" for Chrome's new tab keys, "edit-url" for its address
+// keys, which then open the Command Bar instead. False if the app does not drive the window,
+// whose keys stay Chrome's.
+bool arbalete_engine_window_command(int32_t window, const char* command);
 
 // The page shows in the window: it opened there, or moved there from another window. `opener`
 // is the page that opened it, 0 for none.

@@ -288,7 +288,7 @@ func historyCommand(_ event: NSEvent) -> String? {
 
 /// A view counting down from its top, which lets the clicks outside its subviews through to
 /// what is under it, like the window's margins, which move it.
-private final class Layer: NSView {
+final class Layer: NSView {
     override var isFlipped: Bool { true }
 
     override func hitTest(_ point: NSPoint) -> NSView? {

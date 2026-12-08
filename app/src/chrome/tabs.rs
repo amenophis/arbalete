@@ -15,6 +15,7 @@
 
 use crate::command::Command;
 use crate::engine::{self, ExtensionAction, Page, Window};
+use crate::overlay::{self, Overlay};
 use crate::sidebar_state::{Tree, favicon_url};
 use crate::ui;
 use arbalete_core::favicon;
@@ -50,6 +51,8 @@ struct App {
     closing: Vec<Page>,
     loading: HashSet<Page>,
     extensions: Vec<ExtensionAction>,
+    /// The Command Bar, while it shows.
+    overlay: Option<Overlay>,
 }
 
 /// What `open` is opening, which the page it opens is claimed for.
@@ -183,6 +186,7 @@ pub fn window_closed(window: Window) {
         app.front = None;
         app.closing.clear();
         app.loading.clear();
+        app.overlay = None;
     });
 }
 
@@ -329,7 +333,20 @@ pub fn extension_actions_changed(window: Window, actions: Vec<ExtensionAction>) 
     });
 }
 
-/// What the sidebar asks, from `window`'s.
+/// What `window`'s keys ask, a command by its name (engine::Window's keys); false if the app
+/// does not drive the window.
+pub fn window_command(window: Window, name: &str) -> bool {
+    if with(|app| app.window != Some(window)) {
+        return false;
+    }
+    match serde_json::from_value(json!({ "name": name })) {
+        Ok(command) => engine::post(move || self::command(window, command)),
+        Err(error) => eprintln!("unknown command {name}: {error}"),
+    }
+    true
+}
+
+/// What the interface asks, from `window`'s.
 pub fn command(window: Window, command: Command) {
     if with(|app| app.window != Some(window)) {
         return;
@@ -409,11 +426,57 @@ pub fn command(window: Window, command: Command) {
         Command::Reload => with(App::shown).map_or((), |page| page.reload(false)),
         Command::ForceReload => with(App::shown).map_or((), |page| page.reload(true)),
         Command::Stop => with(App::shown).map_or((), Page::stop),
+        Command::ShowOverlay => show_overlay(window, false),
+        Command::EditUrl => show_overlay(window, true),
+        Command::HideOverlay => hide_overlay(window),
+        Command::SearchOverlay(text) => with(|app| overlay::search(window, &app.sidebar, &text)),
+        Command::OverlayHeight(height) => {
+            let shown = with_mut(|app| {
+                let overlay = app.overlay.as_mut()?;
+                overlay.height = i32::try_from(height).unwrap_or(overlay.height);
+                Some(*overlay)
+            });
+            if shown.is_some() {
+                overlay::place(window, shown);
+            }
+        }
+        Command::Navigate(url) => {
+            hide_overlay(window);
+            match with(App::shown) {
+                Some(page) => page.load(&url),
+                None => update(|app| app.open(&url)),
+            }
+        }
+        Command::Open(url) => {
+            hide_overlay(window);
+            update(|app| app.open(&url));
+        }
         Command::OpenPinnedExtension(id, button) => {
             engine::run_extension_action(window, &id, button.y);
         }
         // The rest is not ported to //chrome yet.
         _ => {}
+    }
+}
+
+/// Shows the Command Bar, empty to open a tab or holding the shown tab's address to edit it.
+fn show_overlay(window: Window, edit: bool) {
+    let overlay = with(|app| overlay::show(window, &app.sidebar, edit));
+    with_mut(|app| app.overlay = Some(overlay));
+    // Like Arc's, an empty bar lists what it would open: no history yet on //chrome.
+    with(|app| overlay::search(window, &app.sidebar, ""));
+}
+
+/// Hides the Command Bar, the page taking the keyboard back.
+fn hide_overlay(window: Window) {
+    if with_mut(|app| app.overlay.take()).is_none() {
+        return;
+    }
+    overlay::place(window, None);
+    // Chrome focuses a tab it activates too, once the model's selection reaches the tab strip:
+    // this gives the keyboard back to the page shown already, as after Escape.
+    if let Some(page) = with(App::shown) {
+        page.focus();
     }
 }
 
@@ -429,6 +492,15 @@ impl App {
     fn tab_mut(&mut self, page: Page) -> Option<&mut arbalete_core::sidebar::Tab> {
         let tab = *self.tabs.get(&page)?;
         self.sidebar.tab_mut(tab)
+    }
+
+    /// Opens a tab on `url` in the displayed Space, and shows it.
+    fn open(&mut self, url: &str) {
+        let space = self.sidebar.displayed().id;
+        if let Ok(tab) = self.sidebar.open_tab(space, url) {
+            self.front = None;
+            self.select(tab);
+        }
     }
 
     /// Shows a tab, in its Space; like a selection in the CEF build, an unknown tab is ignored.
