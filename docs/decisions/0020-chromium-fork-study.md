@@ -659,3 +659,17 @@ What a day of browsing asks of the window, beyond driving its tabs from the side
   window shows; a window closing leaves its tabs to it. An incognito window stays Chrome's, outside the
   model. The interface grows by `move_page`, Chrome's own move of tabs to another window. The session
   keeps one view, the focused window's: the other windows do not open again at launch yet.
+
+## 13. Downloads (step 4)
+
+Chrome's download core saves the files, where its settings say, and keeps a download going once its page
+is gone: what `downloads-outlive-their-page.patch` gives the CEF build comes for free. The engine watches
+each profile's `DownloadManager` from its first window, and each download started in this session, and
+tells the app how it goes (`download_updated`): its address, its path once Chrome picks it, its progress
+and its state, by an id of the engine's own, as each profile counts its downloads from 1, and the page it
+came from, whose tab's profile it is filed under. Chrome's own history of past downloads stays out: the app keeps its list, as the CEF build
+does (`app/src/downloads.rs`), and every window's sidebar shows it. Cancelling goes back to Chrome
+(`cancel_download`); opening a file and showing it in Finder are the app's, shared by both engines
+(`app/src/files.rs`). No new patch. Not ported yet: the profile's download location, which Chrome's
+settings replace for now, the library's Media section, and keeping the Web Store's packages out of the
+list.
