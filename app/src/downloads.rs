@@ -123,7 +123,7 @@ pub fn load(path: &Path) -> Vec<Download> {
         .ok()
         .and_then(|json| serde_json::from_slice(&json).ok());
     let Some(saved) = saved.filter(|saved| saved.version == VERSION) else {
-        crate::shell::keep_broken(path);
+        crate::settings::keep_broken(path);
         return Vec::new();
     };
     let mut downloads = saved.downloads;

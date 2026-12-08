@@ -93,14 +93,6 @@ fn write_session() {
     }
 }
 
-/// Sets a data file that cannot be loaded aside, so starting over from defaults does not lose it.
-pub fn keep_broken(path: &Path) {
-    match store::set_aside(path) {
-        Ok(aside) => eprintln!("kept {} as {}", path.display(), aside.display()),
-        Err(error) => eprintln!("cannot set {} aside: {error}", path.display()),
-    }
-}
-
 /// Loads the sidebar saved by the previous session; a file that cannot be read is set aside, so the
 /// next save does not overwrite it. Until the welcome flow ran, a sidebar as it first is shows it
 /// instead of the start page.
@@ -117,7 +109,7 @@ pub(super) fn restore(path: PathBuf) {
         Ok(None) => {}
         Err(error) => {
             eprintln!("cannot restore the session: {error:?}");
-            keep_broken(&path);
+            crate::settings::keep_broken(&path);
         }
     }
     SESSION_FILE.set(Some(path));
