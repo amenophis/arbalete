@@ -79,6 +79,11 @@ typedef struct {
   void (*close_peek)(int32_t window);
   // Moves Peek's page back (0) or forward (1), reloads it (2) or stops it (3).
   void (*peek_page)(int32_t window, int32_t action);
+  // Sends `message`, a DevTools protocol message, to the app's session in the page: its answer
+  // and the events of the domains it enables come back through arbalete_engine_page_devtools. A
+  // tab whose contents Chrome replaces, as it discards one (arbalete_engine_page_discarded), has a
+  // new session.
+  void (*send_devtools)(int32_t page, const char* message);
 } ArbaleteEngine;
 
 // What Chromium calls in the app.
@@ -175,6 +180,11 @@ void arbalete_engine_peek_changed(int32_t window,
 // in a new window, or else a link the user follows to another site. True if the app shows it in
 // Peek instead, and the page then does not go.
 bool arbalete_engine_peek_link(int32_t page, const char* url, bool shift);
+
+// A message of the app's DevTools session in the page: an answer or an event. The event
+// {"method":"Inspector.detached"} tells that Chromium let the session go while the page stays: the
+// app's next message starts a new one, which knows nothing of the old one.
+void arbalete_engine_page_devtools(int32_t page, const char* message);
 
 // The extensions with an action in the window's profile, each by its id and name.
 void arbalete_engine_extension_actions(int32_t window,

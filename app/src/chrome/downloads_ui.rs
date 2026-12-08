@@ -47,7 +47,7 @@ pub fn updated(
         return;
     }
     let [received, total, speed] = progress;
-    let profile = crate::tabs::download_profile(page);
+    let profile = crate::tabs::page_profile(page);
     let (changed, save_now) = with_list(|list| {
         let (index, new) = match list.iter().position(|d| d.engine_id == Some(engine_id)) {
             Some(index) => (index, false),

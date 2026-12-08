@@ -116,6 +116,7 @@ fn changed() {
             sync();
             send_state();
             save_later();
+            crate::boosts::check_editor();
         });
     }
 }
@@ -243,13 +244,42 @@ pub fn window_of(page: Page) -> Option<Window> {
     with(|app| app.located.get(&page).copied())
 }
 
+/// The address `page` shows, the model's for a tab of it.
+pub fn page_url(page: Page) -> Option<String> {
+    with(|app| {
+        let node = app.tabs.get(&page).and_then(|&tab| app.sidebar.node(tab));
+        match node.map(|node| &node.kind) {
+            Some(NodeKind::Tab(tab)) => Some(tab.url.clone()),
+            _ => app.strays.get(&page).cloned(),
+        }
+    })
+}
+
+/// The page `window` shows: its displayed Space's selected tab's, or a stray in front. Read
+/// without leaving the view the app was in.
+pub fn shown_page(window: Window) -> Option<Page> {
+    with_mut(|app| {
+        let viewing = app.viewing;
+        let shown = app.view(window).then(|| app.shown()).flatten();
+        if let Some(viewing) = viewing {
+            app.view(viewing);
+        }
+        shown
+    })
+}
+
+/// Whether `page` is a tab not loaded, which showing loads.
+pub fn is_discarded(page: Page) -> bool {
+    with(|app| app.discarded.contains(&page))
+}
+
 /// The windows the app drives.
 pub fn windows() -> Vec<Window> {
     with(|app| app.open.iter().map(|shown| shown.window).collect())
 }
 
 /// The profile of `page`'s tab, or else of the focused window's displayed Space.
-pub fn download_profile(page: Option<Page>) -> ProfileId {
+pub fn page_profile(page: Option<Page>) -> ProfileId {
     with_mut(|app| {
         let tab = page.and_then(|page| app.tabs.get(&page).copied());
         if let Some(profile) = tab.and_then(|tab| app.sidebar.profile_of(tab)) {
@@ -314,6 +344,7 @@ pub fn page_opened(window: Window, page: Page, _opener: Option<Page>) {
         if app.located.insert(page, window).is_some() {
             return;
         }
+        crate::boosts::page_ready(page);
         match claimed {
             Some(Opening::Tab(tab)) => {
                 app.pages.insert(tab, page);
@@ -497,6 +528,8 @@ pub fn page_loading(page: Page, loading: bool) {
 /// Chrome or an extension unloaded the page, as decision 0004 unloads a tab: the sidebar shows
 /// its tab as not loaded.
 pub fn page_discarded(page: Page) {
+    // Its contents may be new ones, with a new DevTools session.
+    crate::boosts::page_ready(page);
     update(|app| {
         app.loading.remove(&page);
         app.discarded.insert(page);
@@ -523,6 +556,8 @@ pub fn favicon_changed(page: Page, url: &str, png: &[u8]) {
 }
 
 pub fn page_closed(page: Page) {
+    crate::boosts::page_closed(page);
+    crate::devtools::page_closed(page);
     update(|app| {
         app.view_page(page);
         app.located.remove(&page);
@@ -874,6 +909,13 @@ pub fn command(window: Window, command: Command) {
         Command::NewLittle(Some(url)) => crate::little::open_link(&url),
         Command::OpenInLittle(url) => crate::little::open(window, &url),
         Command::SearchLittle(text) => crate::little::search(window, "little", &text),
+        Command::NewBoost
+        | Command::EditBoost(_)
+        | Command::ChangeBoost(..)
+        | Command::BoostEditor(_)
+        | Command::SetBoostActive(..)
+        | Command::RenameBoost(..)
+        | Command::DeleteBoost(_) => crate::boosts::command(window, command),
         // The rest is not ported to //chrome yet.
         _ => {}
     }
@@ -974,6 +1016,8 @@ impl App {
 
     /// Forgets a page its window took along as it closed.
     fn forget(&mut self, page: Page) {
+        crate::boosts::page_closed(page);
+        crate::devtools::page_closed(page);
         self.located.remove(&page);
         self.discarded.remove(&page);
         self.loading.remove(&page);

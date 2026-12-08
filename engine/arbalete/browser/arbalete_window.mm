@@ -26,6 +26,7 @@
 #include "base/no_destructor.h"
 #include "base/scoped_multi_source_observation.h"
 #include "base/scoped_observation.h"
+#include "base/strings/string_view_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
@@ -69,6 +70,8 @@
 #include "components/sessions/core/serialized_user_agent_override.h"
 #include "components/signin/public/base/signin_pref_names.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/devtools_agent_host.h"
+#include "content/public/browser/devtools_agent_host_client.h"
 #include "content/public/browser/download_item_utils.h"
 #include "content/public/browser/download_manager.h"
 #include "content/public/browser/file_select_listener.h"
@@ -130,6 +133,7 @@ struct App {
   decltype(&arbalete_engine_peek_placed) peek_placed;
   decltype(&arbalete_engine_peek_changed) peek_changed;
   decltype(&arbalete_engine_peek_link) peek_link;
+  decltype(&arbalete_engine_page_devtools) page_devtools;
 };
 
 // The app, loaded rather than linked, as Chromium links its own Rust standard library: from the
@@ -175,7 +179,8 @@ const App* GetApp() {
         !find(app->little_closed, "arbalete_engine_little_closed") ||
         !find(app->peek_placed, "arbalete_engine_peek_placed") ||
         !find(app->peek_changed, "arbalete_engine_peek_changed") ||
-        !find(app->peek_link, "arbalete_engine_peek_link")) {
+        !find(app->peek_link, "arbalete_engine_peek_link") ||
+        !find(app->page_devtools, "arbalete_engine_page_devtools")) {
       LOG(ERROR) << "Arbalete: " << path << " is not the app this Chromium takes";
       delete app;
       return nullptr;
@@ -285,6 +290,60 @@ class Prompt : public permissions::PermissionPrompt {
   uint32_t id_;
 };
 
+// The app's session in a page's DevTools, as the CEF build's (decision 0020, section 2): Boosts
+// speak the DevTools protocol through it. Made as the app first sends the page a message, it lives
+// as long as the page: a tab whose contents Chrome replaces, as it discards one, has a new one.
+class Session : public content::DevToolsAgentHostClient {
+ public:
+  explicit Session(int32_t page) : page_(page) {}
+
+  ~Session() override {
+    if (host_) {
+      host_->DetachClient(this);
+    }
+  }
+
+  void Send(content::WebContents* contents, std::string_view message) {
+    if (!host_) {
+      host_ = content::DevToolsAgentHost::GetOrCreateFor(contents);
+      if (!host_->AttachClient(this)) {
+        host_ = nullptr;
+        return;
+      }
+    }
+    host_->DispatchProtocolMessage(this, base::as_byte_span(message));
+  }
+
+  // content::DevToolsAgentHostClient:
+  // Once the current work is done, as the app may be sending a message as its answer comes.
+  void DispatchProtocolMessage(content::DevToolsAgentHost*,
+                               base::span<const uint8_t> message) override {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](int32_t page, std::string message) {
+              GetApp()->page_devtools(page, message.c_str());
+            },
+            page_, std::string(base::as_string_view(message))));
+  }
+  // Chromium let the session go while the page stays: the app's next message starts a new one,
+  // and an event of the app's own tells it, as DevTools tells its own front end.
+  void AgentHostClosed(content::DevToolsAgentHost*) override {
+    host_ = nullptr;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(
+                       [](int32_t page) {
+                         GetApp()->page_devtools(
+                             page, R"({"method":"Inspector.detached"})");
+                       },
+                       page_));
+  }
+
+ private:
+  const int32_t page_;
+  scoped_refptr<content::DevToolsAgentHost> host_;
+};
+
 // What a tab's page tells the app, for as long as the page lives. A tab keeps its id when
 // Chrome discards its page for a new one.
 class PageObserver : public content::WebContentsObserver,
@@ -292,6 +351,14 @@ class PageObserver : public content::WebContentsObserver,
                      public content::WebContentsUserData<PageObserver> {
  public:
   ~PageObserver() override = default;
+
+  // Sends the app's DevTools session in the page a message.
+  void SendDevTools(std::string_view message) {
+    if (!session_) {
+      session_ = std::make_unique<Session>(id_);
+    }
+    session_->Send(web_contents(), message);
+  }
 
  private:
   friend class content::WebContentsUserData<PageObserver>;
@@ -347,8 +414,11 @@ class PageObserver : public content::WebContentsObserver,
     }
     GetApp()->page_clicked(page);
   }
-  // Before the page's other data goes, its icon's driver among them.
-  void WebContentsDestroyed() override { favicon_observation_.Reset(); }
+  // Before the page's other data goes, its icon's driver among them, and its DevTools.
+  void WebContentsDestroyed() override {
+    favicon_observation_.Reset();
+    session_.reset();
+  }
   void DidStopLoading() override { GetApp()->page_loading(id_, false); }
   // Every discard: in place (features::kWebContentsDiscard), or, on macOS, by new contents,
   // whose observer Window::OnTabStripModelChanged makes first.
@@ -372,6 +442,7 @@ class PageObserver : public content::WebContentsObserver,
   }
 
   const int32_t id_;
+  std::unique_ptr<Session> session_;
   base::ScopedObservation<favicon::FaviconDriver,
                           favicon::FaviconDriverObserver>
       favicon_observation_{this};
@@ -1582,12 +1653,21 @@ void PeekPage(int32_t window, int32_t action) {
   }
 }
 
+void SendDevTools(int32_t page, const char* message) {
+  content::WebContents* contents = ContentsOf(page);
+  PageObserver* observer =
+      contents ? PageObserver::FromWebContents(contents) : nullptr;
+  if (observer) {
+    observer->SendDevTools(message);
+  }
+}
+
 constexpr ArbaleteEngine kEngine = {
     &OpenPage,    &Post,     &RunExtensionAction, &ActivatePage, &ClosePage,
     &ArrangePages, &RestorePage, &GoPage,         &PageCanGo,    &ReloadPage,
     &StopPage,    &LoadPage, &FocusPage,          &MovePage,     &CancelDownload,
     &AnswerPermission, &ShowPanes, &OpenLittle, &OpenPeek, &ClosePeek,
-    &PeekPage};
+    &PeekPage, &SendDevTools};
 
 // Whether the app started, with the first window it drives.
 bool& Started() {

@@ -3,10 +3,14 @@
 //! ported so far; the CEF build, `main.rs`, leaves it empty.
 #![cfg(feature = "chrome")]
 
+#[path = "chrome/boosts.rs"]
+mod boosts;
 // The commands of the whole interface, of which this engine runs a few so far.
 #[allow(dead_code)]
 mod command;
 mod command_bar;
+#[path = "chrome/devtools.rs"]
+mod devtools;
 // The downloads list, of which this engine uses what Chrome's download core does not do.
 #[allow(dead_code)]
 mod downloads;
