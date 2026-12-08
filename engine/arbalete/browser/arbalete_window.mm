@@ -52,7 +52,9 @@
 #include "components/sessions/core/serialized_user_agent_override.h"
 #include "components/signin/public/base/signin_pref_names.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/reload_type.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
@@ -163,14 +165,19 @@ class PageObserver : public content::WebContentsObserver,
     }
   }
 
-  // content::WebContentsObserver:
-  void TitleWasSet(content::NavigationEntry*) override {
+  void SendTitle() {
     GetApp()->page_title_changed(
         id_, base::UTF16ToUTF8(web_contents()->GetTitle()).c_str());
   }
+
+  // content::WebContentsObserver:
+  void TitleWasSet(content::NavigationEntry*) override { SendTitle(); }
   void DidFinishNavigation(content::NavigationHandle* navigation) override {
     if (navigation->IsInPrimaryMainFrame() && navigation->HasCommitted()) {
       GetApp()->page_url_changed(id_, navigation->GetURL().spec().c_str());
+      // Chrome reports a title only as it changes: going back to an entry, whose title is
+      // already known, reports none.
+      SendTitle();
     }
   }
   void DidStartLoading() override { GetApp()->page_loading(id_, true); }
@@ -560,9 +567,43 @@ int32_t RestorePage(int32_t window, const char* url, const char* title) {
   return page;
 }
 
-constexpr ArbaleteEngine kEngine = {&OpenPage,     &Post,      &RunExtensionAction,
-                                    &ActivatePage, &ClosePage, &ArrangePages,
-                                    &RestorePage};
+// The page's contents, if its tab is open; a discarded tab's too, which navigating loads.
+content::WebContents* ContentsOf(int32_t page) {
+  tabs::TabInterface* tab = TabOf(page);
+  return tab ? tab->GetContents() : nullptr;
+}
+
+void GoPage(int32_t page, int32_t offset) {
+  content::WebContents* contents = ContentsOf(page);
+  if (contents && contents->GetController().CanGoToOffset(offset)) {
+    contents->GetController().GoToOffset(offset);
+  }
+}
+
+bool PageCanGo(int32_t page, int32_t offset) {
+  content::WebContents* contents = ContentsOf(page);
+  return contents && contents->GetController().CanGoToOffset(offset);
+}
+
+void ReloadPage(int32_t page, bool bypass_cache) {
+  if (content::WebContents* contents = ContentsOf(page)) {
+    contents->GetController().Reload(bypass_cache
+                                         ? content::ReloadType::BYPASSING_CACHE
+                                         : content::ReloadType::NORMAL,
+                                     /*check_for_repost=*/true);
+  }
+}
+
+void StopPage(int32_t page) {
+  if (content::WebContents* contents = ContentsOf(page)) {
+    contents->Stop();
+  }
+}
+
+constexpr ArbaleteEngine kEngine = {
+    &OpenPage,    &Post,     &RunExtensionAction, &ActivatePage, &ClosePage,
+    &ArrangePages, &RestorePage, &GoPage,         &PageCanGo,    &ReloadPage,
+    &StopPage};
 
 // Waits for the browser view to be in its window, which Chrome makes once the view exists.
 class Pending : public views::ViewObserver {

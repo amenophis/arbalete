@@ -20,6 +20,10 @@ pub struct Engine {
     arrange_pages: unsafe extern "C" fn(window: i32, pages: *const i32, count: i32, pinned: i32),
     restore_page:
         unsafe extern "C" fn(window: i32, url: *const c_char, title: *const c_char) -> i32,
+    go_page: unsafe extern "C" fn(page: i32, offset: i32),
+    page_can_go: unsafe extern "C" fn(page: i32, offset: i32) -> bool,
+    reload_page: unsafe extern "C" fn(page: i32, bypass_cache: bool),
+    stop_page: unsafe extern "C" fn(page: i32),
 }
 
 static ENGINE: OnceLock<&'static Engine> = OnceLock::new();
@@ -79,6 +83,28 @@ pub fn arrange_pages(window: Window, pages: &[Page], pinned: usize) {
     let count = i32::try_from(ids.len()).unwrap_or(i32::MAX);
     let pinned = i32::try_from(pinned).unwrap_or(i32::MAX);
     unsafe { (engine().arrange_pages)(window.0, ids.as_ptr(), count, pinned) };
+}
+
+impl Page {
+    /// Goes `offset` entries back in the page's history, if negative, or forward.
+    pub fn go(self, offset: i32) {
+        unsafe { (engine().go_page)(self.0, offset) };
+    }
+
+    /// Whether the page's history has an entry `offset` away.
+    pub fn can_go(self, offset: i32) -> bool {
+        unsafe { (engine().page_can_go)(self.0, offset) }
+    }
+
+    /// Reloads the page, from the network rather than its cache if `bypass_cache`.
+    pub fn reload(self, bypass_cache: bool) {
+        unsafe { (engine().reload_page)(self.0, bypass_cache) };
+    }
+
+    /// Stops the page loading.
+    pub fn stop(self) {
+        unsafe { (engine().stop_page)(self.0) };
+    }
 }
 
 /// An extension with an action, which shows in the sidebar.

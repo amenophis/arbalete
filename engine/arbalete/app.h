@@ -42,6 +42,14 @@ typedef struct {
   // Adds an unloaded tab at the end of the window's tabs, on `url` with `title`, discarded as
   // Chrome discards a tab: its page, or 0 for a window that is gone. Showing it loads it.
   int32_t (*restore_page)(int32_t window, const char* url, const char* title);
+  // Goes `offset` entries back in the page's history, if negative, or forward.
+  void (*go_page)(int32_t page, int32_t offset);
+  // Whether the page's history has an entry `offset` away.
+  bool (*page_can_go)(int32_t page, int32_t offset);
+  // Reloads the page, from the network rather than its cache if `bypass_cache`.
+  void (*reload_page)(int32_t page, bool bypass_cache);
+  // Stops loading the page.
+  void (*stop_page)(int32_t page);
 } ArbaleteEngine;
 
 // What Chromium calls in the app.
