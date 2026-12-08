@@ -15,6 +15,9 @@ pub struct Engine {
         delay_ms: i64,
     ),
     run_extension_action: unsafe extern "C" fn(window: i32, extension: *const c_char, y: i32),
+    activate_page: unsafe extern "C" fn(page: i32),
+    close_page: unsafe extern "C" fn(page: i32),
+    arrange_pages: unsafe extern "C" fn(window: i32, pages: *const i32, count: i32, pinned: i32),
 }
 
 static ENGINE: OnceLock<&'static Engine> = OnceLock::new();
@@ -47,6 +50,25 @@ pub fn open_page(window: Window, url: &str) -> Option<Page> {
     let url = CString::new(url).ok()?;
     let page = unsafe { (engine().open_page)(window.0, url.as_ptr()) };
     (page != 0).then_some(Page(page))
+}
+
+/// Shows the page, its window's tab.
+pub fn activate_page(page: Page) {
+    unsafe { (engine().activate_page)(page.0) };
+}
+
+/// Closes the page's tab, which then reports it closed.
+pub fn close_page(page: Page) {
+    unsafe { (engine().close_page)(page.0) };
+}
+
+/// Orders `window`'s tabs: `pages` first and in that order, the first `pinned` of them pinned;
+/// the window's other tabs after them.
+pub fn arrange_pages(window: Window, pages: &[Page], pinned: usize) {
+    let ids: Vec<i32> = pages.iter().map(|page| page.0).collect();
+    let count = i32::try_from(ids.len()).unwrap_or(i32::MAX);
+    let pinned = i32::try_from(pinned).unwrap_or(i32::MAX);
+    unsafe { (engine().arrange_pages)(window.0, ids.as_ptr(), count, pinned) };
 }
 
 /// An extension with an action, which shows in the sidebar.
@@ -99,36 +121,60 @@ pub unsafe extern "C" fn arbalete_engine_start(engine: *const Engine) {
 /// `sidebar` is an `NSView` that lives as long as the window.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arbalete_engine_window_opened(window: i32, sidebar: *mut c_void) {
-    crate::window_opened(Window(window), sidebar);
+    crate::tabs::window_opened(Window(window), sidebar);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn arbalete_engine_window_closed(window: i32) {
-    crate::window_closed(Window(window));
+    crate::tabs::window_closed(Window(window));
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn arbalete_engine_page_opened(window: i32, page: i32) {
-    crate::page_opened(Window(window), Page(page));
+pub extern "C" fn arbalete_engine_page_opened(window: i32, page: i32, opener: i32) {
+    let opener = (opener != 0).then_some(Page(opener));
+    crate::tabs::page_opened(Window(window), Page(page), opener);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn arbalete_engine_page_activated(window: i32, page: i32) {
+    crate::tabs::page_activated(Window(window), Page(page));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn arbalete_engine_page_loading(page: i32, loading: bool) {
+    crate::tabs::page_loading(Page(page), loading);
+}
+
+/// # Safety
+/// `url` is a NUL-terminated string, `png` holds `size` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn arbalete_engine_page_favicon(
+    page: i32,
+    url: *const c_char,
+    png: *const u8,
+    size: usize,
+) {
+    let png = unsafe { std::slice::from_raw_parts(png, size) };
+    crate::tabs::favicon_changed(Page(page), &unsafe { text(url) }, png);
 }
 
 /// # Safety
 /// `title` is a NUL-terminated string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arbalete_engine_page_title_changed(page: i32, title: *const c_char) {
-    crate::title_changed(Page(page), unsafe { text(title) });
+    crate::tabs::title_changed(Page(page), unsafe { text(title) });
 }
 
 /// # Safety
 /// `url` is a NUL-terminated string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arbalete_engine_page_url_changed(page: i32, url: *const c_char) {
-    crate::url_changed(Page(page), unsafe { text(url) });
+    crate::tabs::url_changed(Page(page), unsafe { text(url) });
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn arbalete_engine_page_closed(page: i32) {
-    crate::page_closed(Page(page));
+    crate::tabs::page_closed(Page(page));
 }
 
 /// # Safety
@@ -149,5 +195,5 @@ pub unsafe extern "C" fn arbalete_engine_extension_actions(
             }
         })
         .collect();
-    crate::extension_actions_changed(Window(window), actions);
+    crate::tabs::extension_actions_changed(Window(window), actions);
 }

@@ -1,0 +1,637 @@
+//! Tabs and Spaces on //chrome (decision 0020, step 4). The model, core's sidebar, drives the tabs
+//! of the window's tab strip: each of its tabs with a page is a tab there, the selected one
+//! active, favorites and pinned tabs pinned. What the tab strip does on its own comes back to the
+//! model: titles, addresses, icons and loading, the tabs pages and extensions open or close, the
+//! tab they activate.
+//!
+//! The window that opens first holds the model's tabs; the others are not driven yet. Every
+//! change is applied once the current work is done (`changed`), never while Chromium is calling
+//! the app: what the app asks Chromium calls it back at once.
+
+use crate::command::Command;
+use crate::engine::{self, ExtensionAction, Page, Window};
+use crate::sidebar_state::{Tree, favicon_url};
+use crate::ui;
+use arbalete_core::favicon;
+use arbalete_core::sidebar::{NodeId, NodeKind, ProfileId, Sidebar, SpaceId};
+use arbalete_core::store;
+use serde_json::json;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::ffi::c_void;
+use std::path::PathBuf;
+
+#[derive(Default)]
+struct App {
+    sidebar: Sidebar,
+    /// The window holding the model's tabs.
+    window: Option<Window>,
+    /// Each tab's page, while it has one, and each such page's tab.
+    pages: HashMap<NodeId, Page>,
+    tabs: HashMap<Page, NodeId>,
+    /// Pages outside the model, which the tab strip opened on its own, with their address once
+    /// one commits: a page's or an extension's new tab joins the model with its first address
+    /// past a blank one, and a blank one shows while the displayed Space shows no tab, since
+    /// Chrome keeps a tab active in a window and closes the window with its last tab.
+    strays: HashMap<Page, String>,
+    /// The tab strip's active page, when it is one of the strays.
+    front: Option<Page>,
+    /// Pages to close: their tabs no longer have one.
+    closing: Vec<Page>,
+    loading: HashSet<Page>,
+    extensions: Vec<ExtensionAction>,
+}
+
+/// What `open` is opening, which the page it opens is claimed for.
+#[derive(Clone, Copy)]
+enum Opening {
+    Tab(NodeId),
+    Stray,
+}
+
+thread_local! {
+    static APP: RefCell<App> = RefCell::default();
+    static OPENING: Cell<Option<Opening>> = const { Cell::new(None) };
+    static PENDING: Cell<bool> = const { Cell::new(false) };
+    static LOADED: Cell<bool> = const { Cell::new(false) };
+}
+
+fn with<R>(f: impl FnOnce(&App) -> R) -> R {
+    APP.with_borrow(f)
+}
+
+fn with_mut<R>(f: impl FnOnce(&mut App) -> R) -> R {
+    APP.with_borrow_mut(f)
+}
+
+/// Changes the model, then applies it once the current work is done.
+fn update<R>(f: impl FnOnce(&mut App) -> R) -> R {
+    let result = with_mut(f);
+    changed();
+    result
+}
+
+/// Applies the model to the tab strip and the sidebar once the current work is done, once for
+/// all the changes until then.
+fn changed() {
+    if !PENDING.replace(true) {
+        engine::post(|| {
+            PENDING.set(false);
+            sync();
+            send_state();
+        });
+    }
+}
+
+/// Where the session is, in `ARBALETE_DATA_DIR` only: the real data stays the CEF build's until
+/// this one takes over.
+pub fn data_dir() -> Option<PathBuf> {
+    std::env::var_os("ARBALETE_DATA_DIR").map(PathBuf::from)
+}
+
+/// Where a profile keeps its data, as the CEF build does.
+pub fn profile_dir(profile: ProfileId) -> Option<PathBuf> {
+    let id = serde_json::to_string(&profile).ok()?;
+    Some(data_dir()?.join(format!("Profile {id}")))
+}
+
+pub fn window_opened(window: Window, sidebar: *mut c_void) {
+    if with(|app| app.window.is_some()) {
+        return;
+    }
+    if !LOADED.replace(true) {
+        let sidebar = load_sidebar();
+        with_mut(|app| app.sidebar = sidebar);
+    }
+    with_mut(|app| app.window = Some(window));
+    ui::attach(window, sidebar);
+    changed();
+}
+
+/// The session's sidebar, or a new one.
+fn load_sidebar() -> Sidebar {
+    let Some(dir) = data_dir() else {
+        return Sidebar::default();
+    };
+    match store::load(&dir.join(store::FILE_NAME)) {
+        Ok(Some(session)) => session.sidebar,
+        Ok(None) => Sidebar::default(),
+        Err(error) => {
+            eprintln!("cannot restore the session: {error:?}");
+            Sidebar::default()
+        }
+    }
+}
+
+pub fn window_closed(window: Window) {
+    if with(|app| app.window != Some(window)) {
+        return;
+    }
+    ui::closed(window);
+    with_mut(|app| {
+        app.window = None;
+        app.pages.clear();
+        app.tabs.clear();
+        app.strays.clear();
+        app.front = None;
+        app.closing.clear();
+        app.loading.clear();
+    });
+}
+
+pub fn page_opened(window: Window, page: Page, _opener: Option<Page>) {
+    let claimed = OPENING.take();
+    if with(|app| app.window != Some(window)) {
+        return;
+    }
+    update(|app| match claimed {
+        Some(Opening::Tab(tab)) => {
+            app.pages.insert(tab, page);
+            app.tabs.insert(page, tab);
+        }
+        Some(Opening::Stray) | None => {
+            app.strays.insert(page, String::new());
+        }
+    });
+}
+
+pub fn page_activated(window: Window, page: Page) {
+    if with(|app| app.window != Some(window)) {
+        return;
+    }
+    update(|app| {
+        if app.strays.contains_key(&page) {
+            app.front = Some(page);
+            return;
+        }
+        app.front = None;
+        let Some(&tab) = app.tabs.get(&page) else {
+            return;
+        };
+        // The tab strip shows another tab, as an extension asked or as the active one closed.
+        let sidebar = &mut app.sidebar;
+        if sidebar.displayed().selected != Some(tab) {
+            let space = sidebar.space_of(tab).unwrap_or(sidebar.displayed().id);
+            let _ = sidebar
+                .select(space, tab)
+                .and_then(|()| sidebar.display(space));
+        }
+    });
+}
+
+pub fn title_changed(page: Page, title: String) {
+    update(|app| {
+        if let Some(tab) = app.tab_mut(page) {
+            tab.title = title;
+        }
+    });
+}
+
+pub fn url_changed(page: Page, url: String) {
+    update(|app| {
+        if let Some(tab) = app.tab_mut(page) {
+            tab.url = url;
+        } else if let Some(address) = app.strays.get_mut(&page) {
+            address.clone_from(&url);
+            if !is_blank(&url) {
+                app.adopt(page, &url);
+            }
+        }
+    });
+}
+
+pub fn page_loading(page: Page, loading: bool) {
+    update(|app| {
+        if loading {
+            app.loading.insert(page);
+        } else {
+            app.loading.remove(&page);
+        }
+    });
+}
+
+/// Keeps the page's icon where the sidebar loads it from, as the CEF build does.
+pub fn favicon_changed(page: Page, url: &str, png: &[u8]) {
+    let Some(tab) = with(|app| app.tabs.get(&page).copied()) else {
+        return;
+    };
+    let Some(dir) = with(|app| app.sidebar.profile_of(tab)).and_then(profile_dir) else {
+        return;
+    };
+    if let Err(error) = favicon::write(&dir, url, png) {
+        eprintln!("cannot keep a tab's icon: {error}");
+        return;
+    }
+    update(|app| {
+        if let Some(tab) = app.sidebar.tab_mut(tab) {
+            tab.favicon = Some(url.to_string());
+        }
+    });
+}
+
+pub fn page_closed(page: Page) {
+    update(|app| {
+        app.loading.remove(&page);
+        if app.strays.remove(&page).is_some() {
+            if app.front == Some(page) {
+                app.front = None;
+            }
+            return;
+        }
+        let Some(tab) = app.tabs.remove(&page) else {
+            return;
+        };
+        app.pages.remove(&tab);
+        // Closed by a page, an extension or Chrome's menu: like a tab closed in the sidebar, a
+        // favorite or a pinned tab stays, back on its saved address.
+        let sidebar = &mut app.sidebar;
+        let selected = sidebar.displayed().selected == Some(tab);
+        let next = if sidebar.is_favorite(tab) || sidebar.is_pinned(tab) {
+            let space = sidebar.displayed().id;
+            sidebar.close_in_place(space, tab).ok().flatten()
+        } else {
+            let next = sidebar.next_after_close(tab);
+            let _ = sidebar.remove(tab);
+            next
+        };
+        if selected {
+            app.show_next(next);
+        }
+    });
+}
+
+pub fn extension_actions_changed(window: Window, actions: Vec<ExtensionAction>) {
+    update(|app| {
+        if app.window == Some(window) {
+            app.extensions = actions;
+        }
+    });
+}
+
+/// What the sidebar asks, from `window`'s.
+pub fn command(window: Window, command: Command) {
+    if with(|app| app.window != Some(window)) {
+        return;
+    }
+    // The user picks what shows: a stray in front no longer holds it.
+    if matches!(
+        command,
+        Command::Select(_)
+            | Command::NextTab
+            | Command::PreviousTab
+            | Command::ShowSpace(_)
+            | Command::SpaceNumber(_)
+            | Command::NextSpace
+            | Command::PreviousSpace
+            | Command::Close(_)
+    ) {
+        with_mut(|app| app.front = None);
+    }
+    match command {
+        Command::Ready => send_state(),
+        Command::Select(tab) => update(|app| app.select(tab)),
+        Command::NextTab => update(|app| {
+            let space = app.sidebar.displayed().id;
+            if let Some(tab) = app.sidebar.next_tab(space, true) {
+                app.select(tab);
+            }
+        }),
+        Command::PreviousTab => update(|app| {
+            let space = app.sidebar.displayed().id;
+            if let Some(tab) = app.sidebar.next_tab(space, false) {
+                app.select(tab);
+            }
+        }),
+        Command::ShowSpace(space) => update(|app| app.show_space(space)),
+        Command::SpaceNumber(number) => update(|app| {
+            if let Some(space) = app.sidebar.space_at(number) {
+                app.show_space(space);
+            }
+        }),
+        Command::NextSpace => update(|app| {
+            if let Some(space) = app.sidebar.next_space(true) {
+                app.show_space(space);
+            }
+        }),
+        Command::PreviousSpace => update(|app| {
+            if let Some(space) = app.sidebar.next_space(false) {
+                app.show_space(space);
+            }
+        }),
+        Command::Close(tab) => update(|app| app.close(tab)),
+        Command::Pin(tab) => update(|app| {
+            let space = app.sidebar.displayed();
+            if let Some(tab) = tab.or(space.selected) {
+                let space = space.id;
+                let _ = app.sidebar.toggle_pin(space, tab);
+            }
+        }),
+        Command::Move(id, parent, index) => update(|app| {
+            let _ = app.sidebar.move_node(id, parent, index);
+        }),
+        Command::MoveToSpace(id, space) => update(|app| {
+            let _ = app.sidebar.move_to_space(id, space);
+        }),
+        Command::ToggleFolder(id) => update(|app| {
+            let _ = app.sidebar.toggle_folder(id);
+        }),
+        Command::ToggleSpace(id) => update(|app| {
+            let _ = app.sidebar.toggle_space(id);
+        }),
+        Command::Rename(id, name) => update(|app| {
+            let _ = app.sidebar.rename(id, &name);
+        }),
+        Command::OpenPinnedExtension(id, button) => {
+            engine::run_extension_action(window, &id, button.y);
+        }
+        // The rest is not ported to //chrome yet.
+        _ => {}
+    }
+}
+
+impl App {
+    /// The model's tab of a page.
+    fn tab_mut(&mut self, page: Page) -> Option<&mut arbalete_core::sidebar::Tab> {
+        let tab = *self.tabs.get(&page)?;
+        self.sidebar.tab_mut(tab)
+    }
+
+    /// Shows a tab, in its Space; like a selection in the CEF build, an unknown tab is ignored.
+    fn select(&mut self, tab: NodeId) {
+        let sidebar = &mut self.sidebar;
+        let space = sidebar.space_of(tab).unwrap_or(sidebar.displayed().id);
+        let _ = sidebar
+            .select(space, tab)
+            .and_then(|()| sidebar.display(space));
+    }
+
+    fn show_space(&mut self, space: SpaceId) {
+        let _ = self.sidebar.display(space);
+    }
+
+    /// Shows `next` after the displayed tab closed; without one, the Space shows no tab, as
+    /// closing the tab left it.
+    fn show_next(&mut self, next: Option<NodeId>) {
+        if let Some(next) = next {
+            self.select(next);
+        }
+    }
+
+    /// Closes a tab, or the displayed one, as the CEF build does: a favorite, or a pinned tab
+    /// with a page, stays and goes back to its saved address; the others go.
+    fn close(&mut self, tab: Option<NodeId>) {
+        let sidebar = &mut self.sidebar;
+        let selected = sidebar.displayed().selected;
+        let Some(tab) = tab.or(selected).filter(|&id| sidebar.tab_mut(id).is_some()) else {
+            return;
+        };
+        let open = self.pages.contains_key(&tab) || selected == Some(tab);
+        let next = if sidebar.is_favorite(tab) || (sidebar.is_pinned(tab) && open) {
+            self.unload(tab);
+            let space = self.sidebar.displayed().id;
+            self.sidebar.close_in_place(space, tab).ok().flatten()
+        } else {
+            let next = sidebar.next_after_close(tab);
+            let _ = sidebar.remove(tab);
+            next
+        };
+        if selected == Some(tab) {
+            self.show_next(next);
+        }
+    }
+
+    /// Closes a tab's page, the tab staying.
+    fn unload(&mut self, tab: NodeId) {
+        if let Some(page) = self.pages.remove(&tab) {
+            self.tabs.remove(&page);
+            self.closing.push(page);
+        }
+    }
+
+    /// Puts a stray page in the model, as a tab opened from the displayed one, shown if it is
+    /// in front.
+    fn adopt(&mut self, page: Page, url: &str) {
+        let space = self.sidebar.displayed().id;
+        let Ok(tab) = self.sidebar.open_tab_below(space, url) else {
+            return;
+        };
+        self.strays.remove(&page);
+        self.pages.insert(tab, page);
+        self.tabs.insert(page, tab);
+        if self.front == Some(page) {
+            self.front = None;
+            self.select(tab);
+        }
+    }
+
+    /// The model's pages in sidebar order, and how many of them, first, are pinned.
+    fn order(&self) -> (Vec<Page>, usize) {
+        let (tabs, pinned) = self.tab_order();
+        let page = |tab: &NodeId| self.pages.get(tab).copied();
+        let count = tabs[..pinned].iter().filter_map(page).count();
+        (tabs.iter().filter_map(page).collect(), count)
+    }
+
+    /// The model's tabs in sidebar order, and how many of them, first, are pinned: the
+    /// favorites and every Space's pinned tabs, then every Space's other tabs.
+    fn tab_order(&self) -> (Vec<NodeId>, usize) {
+        let mut pinned = Vec::new();
+        let mut today = Vec::new();
+        let mut favorites = Vec::new();
+        for space in self.sidebar.spaces() {
+            if let Some(container) = self.sidebar.favorites_of(space.id)
+                && !favorites.contains(&container)
+            {
+                favorites.push(container);
+                self.walk(container, &mut pinned);
+            }
+        }
+        for space in self.sidebar.spaces() {
+            self.walk(space.pinned, &mut pinned);
+        }
+        for space in self.sidebar.spaces() {
+            self.walk(space.today, &mut today);
+        }
+        let count = pinned.len();
+        pinned.extend(today);
+        (pinned, count)
+    }
+
+    /// The tabs inside `parent`, in order, folders and splits included.
+    fn walk(&self, parent: NodeId, tabs: &mut Vec<NodeId>) {
+        let Some(node) = self.sidebar.node(parent) else {
+            return;
+        };
+        for &child in &node.children {
+            match self.sidebar.node(child).map(|node| &node.kind) {
+                Some(NodeKind::Tab(_)) => tabs.push(child),
+                Some(_) => self.walk(child, tabs),
+                None => {}
+            }
+        }
+    }
+}
+
+/// Whether an address shows nothing: a new tab's.
+fn is_blank(url: &str) -> bool {
+    url.is_empty()
+        || url == "about:blank"
+        || url.starts_with("chrome://newtab")
+        || url.starts_with("chrome://new-tab-page")
+}
+
+/// Opens a page at the end of `window`'s tabs, for `what`.
+fn open(window: Window, what: Opening, url: &str) -> Option<Page> {
+    OPENING.set(Some(what));
+    let page = engine::open_page(window, url);
+    OPENING.set(None);
+    page
+}
+
+/// Makes the tab strip what the model says: the displayed Space's tab active, opening its page
+/// if it has none, the pages of tabs gone closed, the tabs in sidebar order.
+fn sync() {
+    let Some(window) = with(|app| app.window) else {
+        return;
+    };
+    // A page or an extension's new tab stays in front until it commits an address.
+    let waiting = with(|app| {
+        app.front
+            .is_some_and(|page| app.strays.get(&page).is_some_and(String::is_empty))
+    });
+    let selected = with(|app| {
+        let tab = app.sidebar.displayed().selected?;
+        let url = match &app.sidebar.node(tab)?.kind {
+            NodeKind::Tab(tab) => tab.url.clone(),
+            _ => return None,
+        };
+        Some((tab, app.pages.get(&tab).copied(), url))
+    });
+    let shown = match selected {
+        _ if waiting => None,
+        Some((_, Some(page), _)) => Some(page),
+        Some((tab, None, url)) => open(window, Opening::Tab(tab), &url),
+        None => with(|app| app.front.or_else(|| app.strays.keys().next().copied()))
+            .or_else(|| open(window, Opening::Stray, "about:blank")),
+    };
+    if let Some(page) = shown {
+        engine::activate_page(page);
+    }
+    // After the shown page is active: closing the active one would activate another.
+    let closing = with_mut(|app| {
+        let gone: Vec<NodeId> = app
+            .pages
+            .keys()
+            .filter(|&&tab| app.sidebar.node(tab).is_none())
+            .copied()
+            .collect();
+        for tab in gone {
+            app.unload(tab);
+        }
+        let blank: Vec<Page> = app
+            .strays
+            .iter()
+            .filter(|&(&page, url)| Some(page) != shown && !url.is_empty() && is_blank(url))
+            .map(|(&page, _)| page)
+            .collect();
+        for page in &blank {
+            app.strays.remove(page);
+        }
+        let mut closing = std::mem::take(&mut app.closing);
+        closing.extend(blank);
+        closing
+    });
+    for page in closing {
+        engine::close_page(page);
+    }
+    let (pages, pinned) = with(App::order);
+    engine::arrange_pages(window, &pages, pinned);
+}
+
+/// Sends the sidebar what it shows.
+fn send_state() {
+    let Some((window, state)) = with(|app| Some((app.window?, state_json(app)))) else {
+        return;
+    };
+    ui::send(window, "arbalete:state", &state.to_string());
+}
+
+/// The state the interface decodes (`AppState` in app/macos/Models.swift), of what this engine
+/// knows so far.
+fn state_json(app: &App) -> serde_json::Value {
+    let sidebar = &app.sidebar;
+    let displayed = sidebar.displayed();
+    let tree = Tree {
+        sidebar,
+        tab: |id, tab: &arbalete_core::sidebar::Tab, profile| {
+            json!({
+                "id": id,
+                "url": tab.url,
+                "title": tab.label(),
+                "favicon": favicon_url(profile, tab),
+                "muted": tab.muted,
+                "open": app.pages.contains_key(&id),
+            })
+        },
+    };
+    let shown = displayed
+        .selected
+        .and_then(|tab| app.pages.get(&tab))
+        .or(app.front.as_ref());
+    json!({
+        "page": {
+            "loading": shown.is_some_and(|page| app.loading.contains(page)),
+            "canGoBack": false,
+            "canGoForward": false,
+        },
+        "toolbar": false,
+        "incognito": false,
+        "standalone": displayed.standalone,
+        "space": displayed.id,
+        "spaces": sidebar.spaces().iter().map(|s| tree.space(s)).collect::<Vec<_>>(),
+        "pages": sidebar.spaces().iter().map(|s| tree.page(s)).collect::<Vec<_>>(),
+        "profiles": tree.profiles(),
+        // Every extension's action, which the address row shows.
+        "extensions": app.extensions.iter().map(|extension| json!({
+            "id": extension.id,
+            "name": extension.name,
+            "popup": true,
+        })).collect::<Vec<_>>(),
+        "closed": [],
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{App, is_blank};
+
+    #[test]
+    fn orders_favorites_then_pinned_tabs_then_the_others_of_every_space() {
+        let mut app = App::default();
+        let sidebar = &mut app.sidebar;
+        let home = sidebar.spaces()[0].id;
+        let profile = sidebar.spaces()[0].profile;
+        let work = sidebar.add_space("Work", profile).unwrap();
+        let today = sidebar.open_tab(home, "https://a.example/").unwrap();
+        let pinned = sidebar.open_tab(home, "https://b.example/").unwrap();
+        sidebar.toggle_pin(home, pinned).unwrap();
+        let other = sidebar.open_tab(work, "https://c.example/").unwrap();
+        let favorite = sidebar.open_tab(work, "https://d.example/").unwrap();
+        let favorites = sidebar.favorites_of(work).unwrap();
+        sidebar.move_node(favorite, favorites, 0).unwrap();
+        assert_eq!(app.tab_order(), (vec![favorite, pinned, today, other], 2));
+    }
+
+    #[test]
+    fn tells_new_tabs_from_pages() {
+        for url in [
+            "",
+            "about:blank",
+            "chrome://newtab/",
+            "chrome://new-tab-page/",
+        ] {
+            assert!(is_blank(url), "{url}");
+        }
+        assert!(!is_blank("https://a.example/"));
+    }
+}

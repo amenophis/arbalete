@@ -11,6 +11,8 @@
 #ifndef ARBALETE_APP_H_
 #define ARBALETE_APP_H_
 
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -27,6 +29,16 @@ typedef struct {
   // Runs the extension's action on the window's active tab, as Chrome's toolbar button does. Its
   // popup hangs beside the sidebar, `y` points from its top.
   void (*run_extension_action)(int32_t window, const char* extension, int32_t y);
+  // Shows the page, its window's tab.
+  void (*activate_page)(int32_t page);
+  // Closes the page's tab: the page then reports it closed.
+  void (*close_page)(int32_t page);
+  // Orders the window's tabs: `pages`, `count` of them, first and in that order, the first
+  // `pinned` of them pinned, the others not; the window's other tabs after them.
+  void (*arrange_pages)(int32_t window,
+                        const int32_t* pages,
+                        int32_t count,
+                        int32_t pinned);
 } ArbaleteEngine;
 
 // What Chromium calls in the app.
@@ -39,11 +51,21 @@ void arbalete_engine_start(const ArbaleteEngine* engine);
 void arbalete_engine_window_opened(int32_t window, void* sidebar);
 void arbalete_engine_window_closed(int32_t window);
 
-// The page shows in the window: it opened there, or moved there from another window.
-void arbalete_engine_page_opened(int32_t window, int32_t page);
+// The page shows in the window: it opened there, or moved there from another window. `opener`
+// is the page that opened it, 0 for none.
+void arbalete_engine_page_opened(int32_t window, int32_t page, int32_t opener);
+// The page became its window's active tab.
+void arbalete_engine_page_activated(int32_t window, int32_t page);
 void arbalete_engine_page_title_changed(int32_t page, const char* title);
 // The page's primary frame committed a navigation to `url`.
 void arbalete_engine_page_url_changed(int32_t page, const char* url);
+// The page started loading, or stopped.
+void arbalete_engine_page_loading(int32_t page, bool loading);
+// The page's icon, from `url`: a PNG of `size` bytes.
+void arbalete_engine_page_favicon(int32_t page,
+                                  const char* url,
+                                  const uint8_t* png,
+                                  size_t size);
 void arbalete_engine_page_closed(int32_t page);
 
 // The extensions with an action in the window's profile, each by its id and name.

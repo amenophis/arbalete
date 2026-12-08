@@ -13,6 +13,8 @@
 
 #include "arbalete/app.h"
 #include "base/apple/bundle_locations.h"
+#include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/environment.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
@@ -29,6 +31,7 @@
 #include "chrome/browser/extensions/extension_view_host.h"
 #include "chrome/browser/extensions/extension_view_host_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/tab_list/tab_removed_reason.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/extensions/extension_popup_types.h"
@@ -39,6 +42,8 @@
 #include "chrome/browser/ui/views/extensions/extension_popup.h"
 #include "chrome/browser/ui/views/frame/tab_strip_region_view.h"
 #include "chrome/common/pref_names.h"
+#include "components/favicon/content/content_favicon_driver.h"
+#include "components/favicon/core/favicon_driver_observer.h"
 #include "components/prefs/pref_service.h"
 #include "components/signin/public/base/signin_pref_names.h"
 #include "components/tabs/public/tab_interface.h"
@@ -51,6 +56,7 @@
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_registry_observer.h"
 #include "extensions/common/extension.h"
+#include "ui/gfx/image/image.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/view.h"
 #include "ui/views/view_observer.h"
@@ -66,8 +72,11 @@ struct App {
   decltype(&arbalete_engine_window_opened) window_opened;
   decltype(&arbalete_engine_window_closed) window_closed;
   decltype(&arbalete_engine_page_opened) page_opened;
+  decltype(&arbalete_engine_page_activated) page_activated;
   decltype(&arbalete_engine_page_title_changed) page_title_changed;
   decltype(&arbalete_engine_page_url_changed) page_url_changed;
+  decltype(&arbalete_engine_page_loading) page_loading;
+  decltype(&arbalete_engine_page_favicon) page_favicon;
   decltype(&arbalete_engine_page_closed) page_closed;
   decltype(&arbalete_engine_extension_actions) extension_actions;
 };
@@ -97,8 +106,11 @@ const App* GetApp() {
         !find(app->window_opened, "arbalete_engine_window_opened") ||
         !find(app->window_closed, "arbalete_engine_window_closed") ||
         !find(app->page_opened, "arbalete_engine_page_opened") ||
+        !find(app->page_activated, "arbalete_engine_page_activated") ||
         !find(app->page_title_changed, "arbalete_engine_page_title_changed") ||
         !find(app->page_url_changed, "arbalete_engine_page_url_changed") ||
+        !find(app->page_loading, "arbalete_engine_page_loading") ||
+        !find(app->page_favicon, "arbalete_engine_page_favicon") ||
         !find(app->page_closed, "arbalete_engine_page_closed") ||
         !find(app->extension_actions, "arbalete_engine_extension_actions")) {
       LOG(ERROR) << "Arbalete: " << path << " is not the app this Chromium takes";
@@ -110,12 +122,23 @@ const App* GetApp() {
   return app;
 }
 
-int32_t IdOf(content::WebContents* contents) {
-  return tabs::TabInterface::GetFromContents(contents)->GetHandle().raw_value();
+int32_t IdOf(const tabs::TabInterface* tab) {
+  return tab ? tab->GetHandle().raw_value() : 0;
 }
 
-// What a tab's page tells the app, for as long as the page lives.
+int32_t IdOf(content::WebContents* contents) {
+  return IdOf(tabs::TabInterface::GetFromContents(contents));
+}
+
+// A page's tab, by its id; null once it closed.
+tabs::TabInterface* TabOf(int32_t page) {
+  return tabs::TabHandle(page).Get();
+}
+
+// What a tab's page tells the app, for as long as the page lives. A tab keeps its id when
+// Chrome discards its page for a new one.
 class PageObserver : public content::WebContentsObserver,
+                     public favicon::FaviconDriverObserver,
                      public content::WebContentsUserData<PageObserver> {
  public:
   ~PageObserver() override = default;
@@ -126,7 +149,12 @@ class PageObserver : public content::WebContentsObserver,
   explicit PageObserver(content::WebContents* contents)
       : content::WebContentsObserver(contents),
         content::WebContentsUserData<PageObserver>(*contents),
-        id_(IdOf(contents)) {}
+        id_(IdOf(contents)) {
+    if (auto* driver =
+            favicon::ContentFaviconDriver::FromWebContents(contents)) {
+      favicon_observation_.Observe(driver);
+    }
+  }
 
   // content::WebContentsObserver:
   void TitleWasSet(content::NavigationEntry*) override {
@@ -138,9 +166,32 @@ class PageObserver : public content::WebContentsObserver,
       GetApp()->page_url_changed(id_, navigation->GetURL().spec().c_str());
     }
   }
-  void WebContentsDestroyed() override { GetApp()->page_closed(id_); }
+  void DidStartLoading() override { GetApp()->page_loading(id_, true); }
+  // Before the page's other data goes, its icon's driver among them.
+  void WebContentsDestroyed() override { favicon_observation_.Reset(); }
+  void DidStopLoading() override { GetApp()->page_loading(id_, false); }
+
+  // favicon::FaviconDriverObserver:
+  void OnFaviconUpdated(favicon::FaviconDriver*,
+                        NotificationIconType type,
+                        const GURL& icon_url,
+                        bool,
+                        const gfx::Image& image) override {
+    if (type != NON_TOUCH_16_DIP || image.IsEmpty()) {
+      return;
+    }
+    scoped_refptr<base::RefCountedMemory> png = image.As1xPNGBytes();
+    if (png->size() == 0) {
+      return;
+    }
+    GetApp()->page_favicon(id_, icon_url.spec().c_str(), png->data(),
+                           png->size());
+  }
 
   const int32_t id_;
+  base::ScopedObservation<favicon::FaviconDriver,
+                          favicon::FaviconDriverObserver>
+      favicon_observation_{this};
 
   WEB_CONTENTS_USER_DATA_KEY_DECL();
 };
@@ -186,7 +237,10 @@ class Window : public TabStripModelObserver,
     TabStripModel* tabs = browser_->GetTabStripModel();
     tabs->AddObserver(this);
     for (int i = 0; i < tabs->count(); ++i) {
-      Opened(tabs->GetWebContentsAt(i));
+      Opened(tabs->GetTabAtIndex(i));
+    }
+    if (tabs->GetActiveTab()) {
+      GetApp()->page_activated(id_, IdOf(tabs->GetActiveTab()));
     }
     registry_observation_.Observe(
         extensions::ExtensionRegistry::Get(browser_->GetProfile()));
@@ -199,6 +253,8 @@ class Window : public TabStripModelObserver,
       column_->RemoveObserver(this);
     }
     GetApp()->window_closed(id_);
+    // Chrome keeps the pinned tabs to open them again at launch: the app restores its own.
+    browser_->GetProfile()->GetPrefs()->ClearPref(prefs::kPinnedTabs);
     [sidebar_ removeFromSuperview];
   }
 
@@ -288,20 +344,47 @@ class Window : public TabStripModelObserver,
                                 id_pointers.data(), name_pointers.data());
   }
 
-  void Opened(content::WebContents* contents) {
-    PageObserver::CreateForWebContents(contents);
-    GetApp()->page_opened(id_, IdOf(contents));
+  void Opened(tabs::TabInterface* tab) {
+    PageObserver::CreateForWebContents(tab->GetContents());
+    GetApp()->page_opened(
+        id_, IdOf(tab),
+        IdOf(browser_->GetTabStripModel()->GetOpenerOfTab(tab->GetHandle())));
   }
 
   // TabStripModelObserver:
-  void OnTabStripModelChanged(TabStripModel*,
+  void OnTabStripModelChanged(TabStripModel* tabs,
                               const TabStripModelChange& change,
-                              const TabStripSelectionChange&) override {
-    if (change.type() != TabStripModelChange::kInserted) {
+                              const TabStripSelectionChange& selection) override {
+    // The window closes, every tab first: they stay the app's, as the window closing tells it.
+    if (tabs->closing_all()) {
       return;
     }
-    for (const auto& inserted : change.GetInsert()->contents) {
-      Opened(inserted.contents);
+    bool active_closed = false;
+    switch (change.type()) {
+      case TabStripModelChange::kInserted:
+        for (const auto& inserted : change.GetInsert()->contents) {
+          Opened(inserted.tab);
+        }
+        break;
+      case TabStripModelChange::kRemoved:
+        // A tab moved to another window opens there.
+        for (const auto& removed : change.GetRemove()->contents) {
+          if (TabRemoveReasonUtils::WillDeleteTab(removed.remove_reason)) {
+            GetApp()->page_closed(IdOf(removed.tab));
+            active_closed |= removed.tab == selection.old_tab;
+          }
+        }
+        break;
+      case TabStripModelChange::kReplaced:
+        // Chrome discarded the tab's page: the new one tells the app in its place.
+        PageObserver::CreateForWebContents(change.GetReplace()->new_contents);
+        break;
+      default:
+        break;
+    }
+    // When the active tab closes, the app shows the tab its sidebar picks, not Chrome's.
+    if (selection.active_tab_changed() && selection.new_tab && !active_closed) {
+      GetApp()->page_activated(id_, IdOf(selection.new_tab));
     }
   }
 
@@ -349,9 +432,14 @@ Window* Find(int32_t window) {
   return nullptr;
 }
 
+// A window closing all its tabs takes no new one and keeps its order.
+bool Closing(BrowserWindowInterface* browser) {
+  return browser->GetTabStripModel()->closing_all();
+}
+
 int32_t OpenPage(int32_t window, const char* url) {
   Window* open = Find(window);
-  if (!open) {
+  if (!open || Closing(open->browser())) {
     return 0;
   }
   content::WebContents* contents =
@@ -373,7 +461,58 @@ void RunExtensionAction(int32_t window, const char* extension, int32_t y) {
   }
 }
 
-constexpr ArbaleteEngine kEngine = {&OpenPage, &Post, &RunExtensionAction};
+void ActivatePage(int32_t page) {
+  tabs::TabInterface* tab = TabOf(page);
+  if (!tab || !tab->GetBrowserWindowInterface() ||
+      Closing(tab->GetBrowserWindowInterface())) {
+    return;
+  }
+  TabStripModel* tabs = tab->GetBrowserWindowInterface()->GetTabStripModel();
+  int index = tabs->GetIndexOfTab(tab);
+  if (index != TabStripModel::kNoTab) {
+    tabs->ActivateTabAt(index);
+  }
+}
+
+void ClosePage(int32_t page) {
+  if (tabs::TabInterface* tab = TabOf(page)) {
+    tab->Close();
+  }
+}
+
+void ArrangePages(int32_t window,
+                  const int32_t* pages,
+                  int32_t count,
+                  int32_t pinned) {
+  Window* open = Find(window);
+  if (!open || Closing(open->browser())) {
+    return;
+  }
+  TabStripModel* tabs = open->browser()->GetTabStripModel();
+  // SAFETY: the app passes `count` pages.
+  base::span<const int32_t> ids =
+      UNSAFE_BUFFERS(base::span(pages, static_cast<size_t>(count)));
+  int to = 0;
+  for (size_t i = 0; i < ids.size(); ++i) {
+    tabs::TabInterface* tab = TabOf(ids[i]);
+    int index = tab ? tabs->GetIndexOfTab(tab) : TabStripModel::kNoTab;
+    if (index == TabStripModel::kNoTab) {
+      continue;
+    }
+    // Pinned tabs come first in a tab strip: pinning moves the tab to the end of them.
+    bool pin = i < static_cast<size_t>(pinned);
+    if (tabs->IsTabPinned(index) != pin) {
+      index = tabs->SetTabPinned(index, pin);
+    }
+    if (index != to) {
+      tabs->MoveWebContentsAt(index, to, /*select_after_move=*/false);
+    }
+    ++to;
+  }
+}
+
+constexpr ArbaleteEngine kEngine = {&OpenPage,     &Post,      &RunExtensionAction,
+                                    &ActivatePage, &ClosePage, &ArrangePages};
 
 // Waits for the browser view to be in its window, which Chrome makes once the view exists.
 class Pending : public views::ViewObserver {
