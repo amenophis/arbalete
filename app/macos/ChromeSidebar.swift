@@ -2,8 +2,9 @@ import AppKit
 import SwiftUI
 
 // The interface of a window on the //chrome engine (decision 0020, step 4): the CEF build's
-// sidebar, SidebarView, over the column Chrome keeps for its vertical tabs, and its Command Bar
-// and permission prompt above the page, with their events and commands (app/src/chrome/ui.rs).
+// sidebar, SidebarView, over the column Chrome keeps for its vertical tabs, and its Command Bar,
+// permission prompt and Boost editor above the page, with their events and commands
+// (app/src/chrome/ui.rs).
 // The rest of the window's interface (MainWindow, Panes) is not ported.
 
 /// A window's interface.
@@ -13,6 +14,8 @@ import SwiftUI
     let column: NSView
     let commandBar: CommandBar
     let permissionPrompt: PermissionPrompt
+    /// The Boost editor's panel, over the shown page.
+    let boostEditor: BoostEditorModel
     /// Peek's card, bar and controls around the engine's page, and the room faded behind it.
     let peek: PeekChrome
     let scrim: Scrim
@@ -32,6 +35,7 @@ import SwiftUI
         if let clicks { NSEvent.removeMonitor(clicks) }
         resizes.forEach(NotificationCenter.default.removeObserver)
         surfaces.values.forEach { $0.close() }
+        boostEditor.close()
         peek.close()
         layer.removeFromSuperview()
     }
@@ -75,6 +79,17 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
         let permission = PermissionPrompt(app: model)
         let permissionSurface = Surface(in: host, radius: 14) { PermissionView(prompt: permission) }
         permissionSurface.pops = true
+        let boostEditor = BoostEditorModel(in: host, app: model)
+        // The page's room, right of the sidebar, which the panel keeps to.
+        let placeBoostEditor = { [weak parent, weak layer, weak boostEditor] in
+            guard let parent, let layer, let boostEditor else { return }
+            let left = parent.isHidden ? 0 : parent.frame.width
+            let frame = ["x": left, "y": 0, "width": layer.bounds.width - left, "height": layer.bounds.height]
+            if let detail = try? JSONSerialization.data(withJSONObject: frame) {
+                boostEditor.handle("arbalete:boost-frame", detail)
+            }
+        }
+        placeBoostEditor()
         let clicks = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) {
             [weak host, weak overlay, weak bar] event in
             if let host, let overlay, let bar { closeCommandBar(bar, overlay, host, event) }
@@ -89,12 +104,13 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
                 MainActor.assumeIsolated {
                     bar?.placeAgain()
                     permission?.placeAgain()
+                    placeBoostEditor()
                 }
             }
         }
         chromeWindows[window] = ChromeWindow(
             model: model, column: parent, commandBar: bar, permissionPrompt: permission,
-            peek: PeekChrome(in: host, model: model, pageUnder: true), scrim: Scrim(),
+            boostEditor: boostEditor, peek: PeekChrome(in: host, model: model, pageUnder: true), scrim: Scrim(),
             surfaces: ["overlay": overlay, "permission": permissionSurface],
             layer: layer, clicks: clicks, resizes: resizes)
         // ⌥⌘N asks the app, which knows the search engine, for the Command Bar opening a Little
@@ -210,6 +226,7 @@ public func chromeEvent(
         case "sidebar": open.model.handle(name, detail)
         case "overlay": open.commandBar.handle(name, detail)
         case "permission": open.permissionPrompt.handle(name, detail)
+        case "boost": open.boostEditor.handle(name, detail)
         // The Command Bar opening a Little Arbalete window, which the window's model runs.
         case "little": littleCommandBar?.handle(name, detail)
         default: break

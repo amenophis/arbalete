@@ -40,6 +40,7 @@ pub struct Engine {
     open_peek: unsafe extern "C" fn(window: i32, url: *const c_char),
     close_peek: unsafe extern "C" fn(window: i32),
     peek_page: unsafe extern "C" fn(window: i32, action: i32),
+    send_devtools: unsafe extern "C" fn(page: i32, message: *const c_char),
 }
 
 static ENGINE: OnceLock<&'static Engine> = OnceLock::new();
@@ -190,6 +191,15 @@ impl Page {
     /// Gives the page the keyboard.
     pub fn focus(self) {
         unsafe { (engine().focus_page)(self.0) };
+    }
+
+    /// Sends the app's DevTools session in the page a message: its answer and the events of the
+    /// domains it enables come back to `devtools_message`. A tab whose contents Chrome replaces,
+    /// as it discards one, has a new session.
+    pub fn send_devtools(self, message: &str) {
+        if let Ok(message) = CString::new(message) {
+            unsafe { (engine().send_devtools)(self.0, message.as_ptr()) };
+        }
     }
 }
 
@@ -419,6 +429,16 @@ pub unsafe extern "C" fn arbalete_engine_peek_link(
     shift: bool,
 ) -> bool {
     crate::peek::link(Page(page), unsafe { text(url) }, shift)
+}
+
+/// # Safety
+/// `message` is a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn arbalete_engine_page_devtools(page: i32, message: *const c_char) {
+    let message = unsafe { CStr::from_ptr(message) };
+    if let Ok(message) = serde_json::from_slice(message.to_bytes()) {
+        crate::devtools::message(Page(page), &message);
+    }
 }
 
 #[unsafe(no_mangle)]
