@@ -7,6 +7,10 @@
 #ifndef ARBALETE_BROWSER_ARBALETE_WINDOW_H_
 #define ARBALETE_BROWSER_ARBALETE_WINDOW_H_
 
+#include <optional>
+
+#include "ui/gfx/geometry/rect.h"
+
 class BrowserView;
 class BrowserWindowInterface;
 
@@ -22,6 +26,11 @@ void InitWindow(BrowserWindowInterface* browser);
 
 // Once they exist: gives the app the window and its sidebar's view.
 void AttachToBrowserView(BrowserView* browser_view);
+
+// Where the window's active page shows in `area`, its contents' room, while the window shows a
+// split of Arbalete's; none otherwise, where Chrome lays it out.
+std::optional<gfx::Rect> ActivePane(const BrowserView* browser_view,
+                                    const gfx::Rect& area);
 
 // Before the window goes.
 void DetachFromWindow(BrowserWindowInterface* browser);

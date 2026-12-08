@@ -29,6 +29,13 @@ pub struct Engine {
     move_page: unsafe extern "C" fn(page: i32, window: i32),
     cancel_download: unsafe extern "C" fn(download: u32),
     answer_permission: unsafe extern "C" fn(prompt: u32, allow: bool),
+    show_panes: unsafe extern "C" fn(
+        window: i32,
+        pages: *const i32,
+        parts: *const f64,
+        count: i32,
+        stacked: bool,
+    ),
 }
 
 static ENGINE: OnceLock<&'static Engine> = OnceLock::new();
@@ -104,6 +111,15 @@ pub fn cancel_download(download: u32) {
 /// Gives the site the user's answer to a permission prompt, by its id.
 pub fn answer_permission(prompt: u32, allow: bool) {
     unsafe { (engine().answer_permission)(prompt, allow) };
+}
+
+/// Shows the window's active page among `pages`, a split, each taking its part of the room:
+/// fewer than two shows it alone.
+pub fn show_panes(window: Window, pages: &[Page], parts: &[f64], stacked: bool) {
+    let ids: Vec<i32> = pages.iter().map(|page| page.0).collect();
+    let count = i32::try_from(ids.len().min(parts.len())).unwrap_or_default();
+    let (pages, parts) = (ids.as_ptr(), parts.as_ptr());
+    unsafe { (engine().show_panes)(window.0, pages, parts, count, stacked) };
 }
 
 impl Page {
@@ -298,6 +314,11 @@ pub unsafe extern "C" fn arbalete_engine_permission_asked(
 ) {
     let (site, asks) = unsafe { (text(site), text(asks)) };
     crate::permission_prompt::asked(Page(page), prompt, site, &asks);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn arbalete_engine_page_clicked(page: i32) {
+    crate::tabs::page_clicked(Page(page));
 }
 
 #[unsafe(no_mangle)]
