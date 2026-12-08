@@ -81,6 +81,7 @@ struct App {
   decltype(&arbalete_engine_page_title_changed) page_title_changed;
   decltype(&arbalete_engine_page_url_changed) page_url_changed;
   decltype(&arbalete_engine_page_loading) page_loading;
+  decltype(&arbalete_engine_page_discarded) page_discarded;
   decltype(&arbalete_engine_page_favicon) page_favicon;
   decltype(&arbalete_engine_page_closed) page_closed;
   decltype(&arbalete_engine_extension_actions) extension_actions;
@@ -115,6 +116,7 @@ const App* GetApp() {
         !find(app->page_title_changed, "arbalete_engine_page_title_changed") ||
         !find(app->page_url_changed, "arbalete_engine_page_url_changed") ||
         !find(app->page_loading, "arbalete_engine_page_loading") ||
+        !find(app->page_discarded, "arbalete_engine_page_discarded") ||
         !find(app->page_favicon, "arbalete_engine_page_favicon") ||
         !find(app->page_closed, "arbalete_engine_page_closed") ||
         !find(app->extension_actions, "arbalete_engine_extension_actions")) {
@@ -175,6 +177,9 @@ class PageObserver : public content::WebContentsObserver,
   // Before the page's other data goes, its icon's driver among them.
   void WebContentsDestroyed() override { favicon_observation_.Reset(); }
   void DidStopLoading() override { GetApp()->page_loading(id_, false); }
+  // Every discard: in place (features::kWebContentsDiscard), or, on macOS, by new contents,
+  // whose observer Window::OnTabStripModelChanged makes first.
+  void WasDiscarded() override { GetApp()->page_discarded(id_); }
 
   // favicon::FaviconDriverObserver:
   void OnFaviconUpdated(favicon::FaviconDriver*,

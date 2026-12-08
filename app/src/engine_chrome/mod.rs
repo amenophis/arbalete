@@ -155,6 +155,11 @@ pub extern "C" fn arbalete_engine_page_loading(page: i32, loading: bool) {
     crate::tabs::page_loading(Page(page), loading);
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn arbalete_engine_page_discarded(page: i32) {
+    crate::tabs::page_discarded(Page(page));
+}
+
 /// # Safety
 /// `url` is a NUL-terminated string, `png` holds `size` bytes.
 #[unsafe(no_mangle)]

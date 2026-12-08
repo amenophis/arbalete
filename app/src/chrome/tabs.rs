@@ -5,7 +5,8 @@
 //! tab they activate.
 //!
 //! Every tab of the model is a tab there: one whose page is not loaded, as after a relaunch, is
-//! a discarded tab (decision 0004), which extensions see as such and showing loads. The session
+//! a discarded tab (decision 0004), which extensions see as such and showing loads. A tab Chrome
+//! or an extension discards shows as not loaded too. The session
 //! is saved soon after each change, in `ARBALETE_DATA_DIR` only.
 //!
 //! The window that opens first holds the model's tabs; the others are not driven yet. Every
@@ -257,6 +258,15 @@ pub fn page_loading(page: Page, loading: bool) {
         } else {
             app.loading.remove(&page);
         }
+    });
+}
+
+/// Chrome or an extension unloaded the page, as decision 0004 unloads a tab: the sidebar shows
+/// its tab as not loaded.
+pub fn page_discarded(page: Page) {
+    update(|app| {
+        app.loading.remove(&page);
+        app.discarded.insert(page);
     });
 }
 
