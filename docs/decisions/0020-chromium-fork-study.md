@@ -650,3 +650,12 @@ What a day of browsing asks of the window, beyond driving its tabs from the side
   with the tabs. What needs a part of the window not ported yet, like splits, muting,
   profiles, GitHub folders, themes, the library and closed tabs to reopen, does nothing yet. The interface
   does not grow.
+- **Every window** the app drives, not only the first: each has its own sidebar and its own view of the
+  model, its displayed Space and each Space's selected tab, as in the CEF build. A new window, Chrome's or
+  an extension's, shows the displayed Space without a tab, on the Command Bar. A tab is a tab of one
+  window only: the window the user acts in, through its sidebar or its keys, takes the page it shows from
+  another one, which then shows a blank page, like a Space without a selected tab. A window about to lose
+  its last tab gets a blank page first, since Chrome would close it. The first window holds the tabs no
+  window shows; a window closing leaves its tabs to it. An incognito window stays Chrome's, outside the
+  model. The interface grows by `move_page`, Chrome's own move of tabs to another window. The session
+  keeps one view, the focused window's: the other windows do not open again at launch yet.
