@@ -763,3 +763,27 @@ Not ported yet: the card growing from the link, its bar's color from the page, a
 and what Chrome's tab helpers give a tab, its permission prompts and JavaScript dialogs among them: Peek's
 page has none, so a site's request there is denied and its alerts do not show. Keeping its page opens its
 address again, without its history or state. A link clicked with ⇧ from an extension's popup still opens a window.
+
+## 18. Boosts (step 4)
+
+Boosts reach the pages as in the CEF build (decision 0010), through a DevTools session of the app's in
+each page, with no new patch. The engine attaches the app as a client of the page's
+`content::DevToolsAgentHost`, Chrome's own for its DevTools, the first time the app sends the page a
+message (`send_devtools`), and hands it the answers and events (`page_devtools`), once the current task
+is done, as the app may be sending as they come. The session lives as long as the page's contents: a tab
+whose contents Chrome replaces, as it discards one, gets a new one, and the app gives its scripts again,
+as it does when Chromium lets a session go sooner, which the engine tells it (`Inspector.detached`).
+Every page of the app's windows gets its profile's active Boosts, read from and saved to
+`boosts.json` in the profile's folder, in `ARBALETE_DATA_DIR` only until this engine ships:
+`Page.addScriptToEvaluateOnNewDocument` before the page's own scripts, the CSS applied again at once to
+the open pages of a Boost's site as it changes, and a loaded page reloaded when its JavaScript changes:
+a tab not loaded gets the scripts as it loads. The
+CEF build's editor is the panel over the shown page, with its zap picker in a world of its own; New
+Boost in the Command Bar opens it. The app's side of the session (`app/src/chrome/devtools.rs`) numbers
+the messages and hands each answer to whoever asked; Easels, media and the developer tools will speak
+through it too.
+
+Not ported yet: the code's editor, Monaco, which the Chromium app does not bundle; the site controls
+and the library, which list the Boosts and turn them on and off, and so a Boost of the menus; Boosts in
+Peek's page and in Little Arbalete windows; importing Arc's Boosts; and the editor's place in a split,
+which is the whole room rather than the active pane.
