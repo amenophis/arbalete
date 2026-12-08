@@ -13,6 +13,7 @@ use crate::extensions;
 use crate::menu::{self, Action};
 use crate::permissions;
 use crate::settings::{self, SIDEBAR_WIDTH, Settings};
+use crate::sidebar_state::{Tree, UI_ORIGIN, favicon_file, favicon_url, icon_url};
 use crate::strings::{chromium, chromium_with};
 use arbalete_core::history::{self, History};
 use arbalete_core::import::browsers::{self, Family};
@@ -20,7 +21,7 @@ use arbalete_core::import::{self, Choice, safari};
 use arbalete_core::search::SearchEngine;
 use arbalete_core::sidebar::{
     ArchiveAfter, Color, DeletedSpace, DownloadLocation, Error, NodeId, NodeKind, ProfileId,
-    Sidebar, Space, SpaceId, SplitLayout, Tab, View as WindowView,
+    Sidebar, SpaceId, SplitLayout, Tab, View as WindowView,
 };
 use arbalete_core::store::Place;
 use arbalete_core::undo::Edits;
@@ -135,9 +136,6 @@ use theme_picker::*;
 use toasts::*;
 use views::*;
 pub use windows::*;
-
-/// The UI is served by the app itself under this origin, of its own scheme (app/src/scheme.rs).
-const UI_ORIGIN: &str = "arb://ui/";
 
 /// CEF's root cache path, which holds every profile's web data. Read from the IO thread too,
 /// which serves the favicons.
@@ -727,6 +725,10 @@ impl UiState {
         } else {
             self.sidebar.spaces()
         };
+        let tree = Tree {
+            sidebar: &self.sidebar,
+            tab: tab_json,
+        };
         json!({
             "page": self.page,
             "toolbar": app_settings().show_toolbar,
@@ -734,22 +736,11 @@ impl UiState {
             "incognito": incognito,
             "standalone": self.sidebar.displayed().standalone,
             "space": displayed,
-            "spaces": spaces.iter().map(|s| json!({
-                "id": s.id,
-                "title": s.title,
-                "emoji": space_icon(s),
-                "theme": s.theme,
-                "profile": s.profile,
-                "pinned": self.overview(s.pinned, s.profile),
-            })).collect::<Vec<_>>(),
+            "spaces": spaces.iter().map(|s| tree.space(s)).collect::<Vec<_>>(),
             // Every Space's page, which quick swipes may reach before the next state comes; the
             // sidebar draws only those they reach (SpacePager in app/macos/Sidebar.swift).
-            "pages": spaces.iter().map(|s| self.page_json(s)).collect::<Vec<_>>(),
-            "profiles": self.sidebar.profiles().iter().map(|p| json!({
-                "id": p.id,
-                "name": p.name,
-                "color": p.color,
-            })).collect::<Vec<_>>(),
+            "pages": spaces.iter().map(|s| tree.page(s)).collect::<Vec<_>>(),
+            "profiles": tree.profiles(),
             // The displayed Space's profile's pinned extensions, installed and turned on, whose
             // buttons show by the address.
             "extensions": self.pinned_extensions(),
@@ -785,104 +776,6 @@ impl UiState {
             .map(|extension| extension_json(profile, extension))
             .collect()
     }
-
-    /// A Space's tabs and its profile's favorites. `roots` names the sections' containers, which
-    /// the UI moves nodes into.
-    fn page_json(&self, space: &Space) -> serde_json::Value {
-        let favorites = self
-            .sidebar
-            .favorites_of(space.id)
-            .expect("a known profile");
-        let profile = self
-            .sidebar
-            .profiles()
-            .iter()
-            .find(|p| p.id == space.profile);
-        json!({
-            "space": space.id,
-            "selected": space.selected,
-            "collapsed": space.collapsed,
-            "roots": { "favorites": favorites, "pinned": space.pinned, "today": space.today },
-            // Tabs and, like Arc's, splits.
-            "favorites": self.items(favorites, space.profile),
-            "favoritesHint": profile.is_some_and(|p| !p.favorites_hint_hidden),
-            "pinned": self.items(space.pinned, space.profile),
-            "today": self.items(space.today, space.profile),
-        })
-    }
-
-    /// The tabs directly inside a container or a split.
-    fn tabs(&self, parent: NodeId, profile: ProfileId) -> Vec<serde_json::Value> {
-        let node = self.sidebar.node(parent).expect("a known container");
-        node.children
-            .iter()
-            .filter_map(|&id| match &self.sidebar.node(id)?.kind {
-                NodeKind::Tab(tab) => Some(tab_json(id, tab, profile)),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// The library's glance at a Space's pinned tabs: its tabs and its folders, without their
-    /// content, so that every Space may be sent on each update.
-    fn overview(&self, parent: NodeId, profile: ProfileId) -> Vec<serde_json::Value> {
-        let node = self.sidebar.node(parent).expect("a known container");
-        node.children
-            .iter()
-            .flat_map(|&id| match &self.sidebar.node(id).map(|node| &node.kind) {
-                Some(NodeKind::Tab(tab)) => vec![tab_json(id, tab, profile)],
-                Some(NodeKind::Folder { title, .. }) => {
-                    vec![json!({ "id": id, "title": title, "folder": true })]
-                }
-                Some(NodeKind::Split) => self.tabs(id, profile),
-                _ => Vec::new(),
-            })
-            .collect()
-    }
-
-    /// A folder's rows, a GitHub folder's with what each says of its result and whether it is
-    /// new (decision 0013).
-    fn github_items(
-        &self,
-        folder: NodeId,
-        mut items: Vec<serde_json::Value>,
-    ) -> Vec<serde_json::Value> {
-        let children = &self.sidebar.node(folder).expect("a known folder").children;
-        for (item, &id) in items.iter_mut().zip(children) {
-            if let Some(status) = self.sidebar.github_status(id) {
-                item["subtitle"] = json!(status);
-            }
-            if self.sidebar.github_unseen(id) {
-                item["unseen"] = json!(true);
-            }
-        }
-        items
-    }
-
-    /// The tabs and folders inside a container or a folder, folders with their own content.
-    fn items(&self, parent: NodeId, profile: ProfileId) -> Vec<serde_json::Value> {
-        let node = self.sidebar.node(parent).expect("a known container");
-        node.children
-            .iter()
-            .filter_map(|&id| match &self.sidebar.node(id)?.kind {
-                NodeKind::Tab(tab) => Some(tab_json(id, tab, profile)),
-                NodeKind::Folder {
-                    title,
-                    expanded,
-                    github,
-                } => Some(json!({
-                    "id": id,
-                    "title": title,
-                    "expanded": expanded,
-                    "children": self.github_items(id, self.items(id, profile)),
-                    // Its row warns when its last update failed or SSO hides results.
-                    "github": github.as_ref().map(|github| json!({ "warning": github.warns() })),
-                })),
-                NodeKind::Split => Some(json!({ "id": id, "split": self.tabs(id, profile) })),
-                NodeKind::Container => None,
-            })
-            .collect()
-    }
 }
 
 fn tab_json(id: NodeId, tab: &Tab, profile: ProfileId) -> serde_json::Value {
@@ -907,41 +800,6 @@ fn tab_json(id: NodeId, tab: &Tab, profile: ProfileId) -> serde_json::Value {
 fn has_page(tab: NodeId) -> bool {
     PAGES.with_borrow(|pages| pages.contains_key(&tab))
         || UNLOADED.with_borrow(|unloaded| unloaded.contains(&tab))
-}
-
-/// Where the UI loads a tab's icon from: the app serves the profile's cached icons (favicon_file),
-/// from the UI's own origin so that the UI may read their pixels.
-/// An Easel's is a drawing's symbol, as "symbol:<name>".
-fn favicon_url(profile: ProfileId, tab: &Tab) -> Option<String> {
-    if arbalete_core::easel::number(&tab.url).is_some() {
-        return Some("symbol:scribble".into());
-    }
-    Some(icon_url(profile, tab.favicon.as_deref()?))
-}
-
-/// A Space's icon for the UI: a site's as "site:", an image as "image:", and where the UI loads
-/// it from (icon_url).
-fn space_icon(space: &Space) -> Option<String> {
-    match space.cached_icon() {
-        Some(source) => {
-            let kind = if source.starts_with("image:") {
-                "image"
-            } else {
-                "site"
-            };
-            Some(format!("{kind}:{}", icon_url(space.profile, source)))
-        }
-        None => space.emoji.clone(),
-    }
-}
-
-/// Where the UI loads the cached icon `source` of `profile` from (favicon_url).
-fn icon_url(profile: ProfileId, source: &str) -> String {
-    let profile = serde_json::to_string(&profile).expect("an id");
-    format!(
-        "{UI_ORIGIN}favicon/{profile}/{}",
-        favicon::file_name(source)
-    )
 }
 
 /// The loading state of the shown page; its title and url belong to the active tab.
@@ -1200,24 +1058,17 @@ fn browser_closed() {
 /// The file behind a url of the UI: a tab's cached icon, a media file or an extension's icon.
 pub(crate) fn ui_file_path(url: &str) -> Option<PathBuf> {
     let path = url.strip_prefix(UI_ORIGIN)?;
-    favicon_file(path)
+    favicon_file(path, profile_dir)
         .or_else(|| media_file(path).map(|(file, _)| file))
         .or_else(|| extensions::icon_file(path).map(|(file, _)| file))
         .filter(|file| file.is_file())
-}
-
-/// The cached icon a UI path names (favicon_url), which may be missing.
-fn favicon_file(path: &str) -> Option<PathBuf> {
-    let (profile, name) = path.strip_prefix("favicon/")?.split_once('/')?;
-    let profile: ProfileId = serde_json::from_str(profile).ok()?;
-    favicon::is_file_name(name).then(|| profile_dir(profile).join(favicon::DIR).join(name))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         CARD_MARGIN, EDGE_WIDTH, FLOAT_INSET, LIBRARY_WIDTH, Rect, SIDEBAR_WIDTH, SidebarMode,
-        Size, UiState, favicon_file, site, space_icon, win,
+        Size, UiState, site, win,
     };
 
     #[test]
@@ -1258,35 +1109,6 @@ mod tests {
         assert_eq!(site("http://localhost:3000?q=1"), "localhost:3000");
         assert_eq!(site("https://example.com#top"), "example.com");
         assert_eq!(site("about:blank"), "about:blank");
-    }
-
-    #[test]
-    fn sends_a_space_site_icon_or_image_where_the_ui_loads_it_from() {
-        let mut sidebar = arbalete_core::sidebar::Sidebar::default();
-        let space = sidebar.spaces()[0].id;
-        sidebar.set_space_emoji(space, "💼").unwrap();
-        assert_eq!(space_icon(&sidebar.spaces()[0]).as_deref(), Some("💼"));
-        let source = "https://a.example/favicon.ico";
-        sidebar
-            .set_space_emoji(space, &format!("site:{source}"))
-            .unwrap();
-        let profile = serde_json::to_string(&sidebar.spaces()[0].profile).unwrap();
-        assert_eq!(
-            space_icon(&sidebar.spaces()[0]),
-            Some(format!(
-                "site:arb://ui/favicon/{profile}/{}",
-                arbalete_core::favicon::file_name(source)
-            ))
-        );
-        let image = "image:d41d8cd98f00b204e9800998ecf8427e";
-        sidebar.set_space_emoji(space, image).unwrap();
-        assert_eq!(
-            space_icon(&sidebar.spaces()[0]),
-            Some(format!(
-                "image:arb://ui/favicon/{profile}/{}",
-                arbalete_core::favicon::file_name(image)
-            ))
-        );
     }
 
     fn rect(rect: &Rect) -> (i32, i32, i32, i32) {
@@ -1425,19 +1247,6 @@ mod tests {
         let work = state.sidebar.spaces()[1].id;
         state.sidebar.hide_favorites_hint(work).unwrap();
         assert_eq!(state.to_json()["pages"][1]["favoritesHint"], false);
-    }
-
-    #[test]
-    fn serves_only_the_files_of_cached_icons() {
-        for path in [
-            "favicon/1/../../session.json",
-            "favicon/x/d41d8cd98f00b204e9800998ecf8427e.png",
-            "favicon/1/session.json",
-            "favicon/1",
-            "index.html",
-        ] {
-            assert_eq!(favicon_file(path), None, "{path}");
-        }
     }
 
     #[test]

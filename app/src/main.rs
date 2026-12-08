@@ -15,6 +15,7 @@ mod native;
 mod permissions;
 mod settings;
 mod shell;
+mod sidebar_state;
 mod strings;
 #[cfg(target_os = "macos")]
 mod swipe;
