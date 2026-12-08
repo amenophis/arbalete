@@ -1,8 +1,7 @@
-//! The NSApplication subclass CEF requires on macOS, and the menus.
+//! The NSApplication subclass CEF requires on macOS, and the main menu.
 
 use crate::command::{Command, InspectorPanel, Zoom};
 use crate::engine::{CefAppProtocol, CrAppControlProtocol, CrAppProtocol};
-use crate::menu::{Action, Entry};
 use crate::settings::{Keys, Priority, Settings};
 use crate::swipe::{Phase, Scroll};
 use block2::RcBlock;
@@ -19,15 +18,13 @@ use objc2_app_kit::{
     NSControlStateValueOff, NSControlStateValueOn, NSDownArrowFunctionKey, NSEvent, NSEventMask,
     NSEventModifierFlags, NSEventPhase, NSEventType, NSF12FunctionKey, NSFloatingWindowLevel,
     NSImage, NSLeftArrowFunctionKey, NSMenu, NSMenuItem, NSNormalWindowLevel, NSPasteboard,
-    NSPasteboardTypeString, NSRightArrowFunctionKey, NSSharingServicePicker, NSText, NSTextField,
-    NSUpArrowFunctionKey, NSView, NSWindow, NSWindowButton, NSWindowDidBecomeKeyNotification,
-    NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
+    NSRightArrowFunctionKey, NSText, NSUpArrowFunctionKey, NSView, NSWindow, NSWindowButton,
+    NSWindowDidBecomeKeyNotification, NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
 };
 use objc2_foundation::{
     NSAppleEventDescriptor, NSAppleEventManager, NSArray, NSData, NSDataBase64DecodingOptions,
     NSNotification, NSNotificationCenter, NSNumber, NSOperationQueue, NSProcessInfo,
-    NSProcessInfoPowerStateDidChangeNotification, NSRect, NSRectEdge, NSSize, NSString, NSURL,
-    ns_string,
+    NSProcessInfoPowerStateDidChangeNotification, NSRect, NSString, NSURL, ns_string,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -83,8 +80,6 @@ thread_local! {
     /// Watches the windows coming forward, for Chromium's lone dialogs (watch_dialogs).
     static DIALOG_OBSERVER: RefCell<Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>> =
         const { RefCell::new(None) };
-    /// The actions of the menu last shown, which its items' tags index.
-    static MENU_ACTIONS: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
 }
 
 #[derive(Default)]
@@ -244,17 +239,6 @@ define_class!(
         #[unsafe(method(arbaleteToggleToolbar:))]
         fn toggle_toolbar(&self, _sender: Option<&AnyObject>) {
             crate::shell::run(Command::ToggleToolbar);
-        }
-
-        // The item's tag indexes the actions of the menu last shown.
-        #[unsafe(method(arbaleteMenuItem:))]
-        fn menu_item(&self, sender: Option<&NSMenuItem>) {
-            let action = sender.and_then(|item| {
-                MENU_ACTIONS.with_borrow(|actions| actions.get(item.tag() as usize).cloned())
-            });
-            if let Some(action) = action {
-                crate::shell::perform(action);
-            }
         }
 
         #[unsafe(method(arbaleteReload:))]
@@ -1687,95 +1671,6 @@ fn item(
     }
 }
 
-/// Shows a menu at the pointer until an item is picked, which runs, or the menu is dismissed.
-pub fn pop_up(entries: Vec<Entry>) {
-    let mtm = MainThreadMarker::new().expect("main thread");
-    let mut actions = Vec::new();
-    let menu = native_menu(mtm, entries, &mut actions);
-    MENU_ACTIONS.set(actions);
-    menu.popUpMenuPositioningItem_atLocation_inView(None, NSEvent::mouseLocation(), None);
-}
-
-thread_local! {
-    /// The share picker of the menu showing, whose Share submenu needs it.
-    static SHARE_PICKER: RefCell<Option<Retained<NSSharingServicePicker>>> = const { RefCell::new(None) };
-}
-
-fn native_menu(
-    mtm: MainThreadMarker,
-    entries: Vec<Entry>,
-    actions: &mut Vec<Action>,
-) -> Retained<NSMenu> {
-    let menu = NSMenu::new(mtm);
-    menu.setAutoenablesItems(false);
-    for entry in entries {
-        if let Some(item) = native_item(mtm, entry, actions) {
-            menu.addItem(&item);
-        }
-    }
-    menu
-}
-
-/// A menu's item, its actions noted in `actions`; None for a share item without a valid link.
-fn native_item(
-    mtm: MainThreadMarker,
-    entry: Entry,
-    actions: &mut Vec<Action>,
-) -> Option<Retained<NSMenuItem>> {
-    Some(match entry {
-        Entry::Item(entry) => {
-            let item = item(
-                mtm,
-                &NSString::from_str(&entry.title),
-                sel!(arbaleteMenuItem:),
-                ns_string!(""),
-            );
-            item.setTag(actions.len() as isize);
-            if entry.checked {
-                item.setState(NSControlStateValueOn);
-            }
-            item.setEnabled(entry.enabled);
-            actions.push(entry.action);
-            item
-        }
-        Entry::Submenu(title, entries) => {
-            let item = NSMenuItem::new(mtm);
-            item.setTitle(&NSString::from_str(&title));
-            item.setSubmenu(Some(&native_menu(mtm, entries, actions)));
-            item
-        }
-        Entry::Icon(file, entry) => {
-            let item = native_item(mtm, *entry, actions)?;
-            item.setImage(resource_image(file).as_deref());
-            item
-        }
-        Entry::Share(url) => {
-            let link = NSURL::URLWithString(&NSString::from_str(&url))?;
-            let items =
-                NSArray::from_retained_slice(&[Retained::into_super(Retained::into_super(link))]);
-            // SAFETY: the picker takes the items a share menu offers, like links.
-            let picker = unsafe {
-                NSSharingServicePicker::initWithItems(NSSharingServicePicker::alloc(), &items)
-            };
-            let item = picker.standardShareMenuItem(mtm);
-            // Kept while the menu shows, which its item needs.
-            SHARE_PICKER.set(Some(picker));
-            item
-        }
-        Entry::Separator => NSMenuItem::separatorItem(mtm),
-    })
-}
-
-/// An image of the app's resources, by its path there, sized for a menu, in the menu's color.
-fn resource_image(file: &str) -> Option<Retained<NSImage>> {
-    let resources = objc2_foundation::NSBundle::mainBundle().resourcePath()?;
-    let path = NSString::from_str(&format!("{resources}/{file}"));
-    let image = NSImage::initWithContentsOfFile(NSImage::alloc(), &path)?;
-    image.setTemplate(true);
-    image.setSize(NSSize::new(16.0, 16.0));
-    Some(image)
-}
-
 /// Asks the user before `site` opens `app`, like Chrome's "Open Zoom?".
 pub fn confirm_open_app(site: &str, app: &str) -> bool {
     let mtm = MainThreadMarker::new().expect("main thread");
@@ -1787,35 +1682,6 @@ pub fn confirm_open_app(site: &str, app: &str) -> bool {
     alert.addButtonWithTitle(&NSString::from_str(&format!("Open {app}")));
     alert.addButtonWithTitle(ns_string!("Cancel"));
     alert.runModal() == NSAlertFirstButtonReturn
-}
-
-/// Asks the user to confirm an action named by `button`, which may destroy data.
-pub fn confirm(question: &str, detail: &str, button: &str) -> bool {
-    let mtm = MainThreadMarker::new().expect("main thread");
-    let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str(question));
-    alert.setInformativeText(&NSString::from_str(detail));
-    alert
-        .addButtonWithTitle(&NSString::from_str(button))
-        .setHasDestructiveAction(true);
-    alert.addButtonWithTitle(ns_string!("Cancel"));
-    alert.runModal() == NSAlertFirstButtonReturn
-}
-
-/// Asks for a text in a dialog, its field holding `value`, selected: what was entered, unless the
-/// dialog was cancelled.
-pub fn prompt(question: &str, detail: &str, value: &str, button: &str) -> Option<String> {
-    let mtm = MainThreadMarker::new().expect("main thread");
-    let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str(question));
-    alert.setInformativeText(&NSString::from_str(detail));
-    alert.addButtonWithTitle(&NSString::from_str(button));
-    alert.addButtonWithTitle(ns_string!("Cancel"));
-    let field = NSTextField::textFieldWithString(&NSString::from_str(value), mtm);
-    field.setFrameSize(NSSize::new(300.0, 24.0));
-    alert.setAccessoryView(Some(&field));
-    alert.window().setInitialFirstResponder(Some(&field));
-    (alert.runModal() == NSAlertFirstButtonReturn).then(|| field.stringValue().to_string())
 }
 
 /// Opens a file with its default app.
@@ -1849,27 +1715,6 @@ fn file_url(path: &std::path::Path) -> Retained<NSURL> {
     NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()))
 }
 
-/// Shows the system's share menu for a link at the pointer, over the window that has it.
-pub fn share(url: &str) {
-    let mtm = MainThreadMarker::new().expect("main thread");
-    let Some(window) = NSApplication::sharedApplication(mtm).keyWindow() else {
-        return;
-    };
-    let Some(view) = window.contentView() else {
-        return;
-    };
-    let Some(link) = NSURL::URLWithString(&NSString::from_str(url)) else {
-        return;
-    };
-    let items = NSArray::from_retained_slice(&[Retained::into_super(Retained::into_super(link))]);
-    // SAFETY: the picker takes the items a share menu offers, like links.
-    let picker =
-        unsafe { NSSharingServicePicker::initWithItems(NSSharingServicePicker::alloc(), &items) };
-    let point = view.convertPoint_fromView(window.mouseLocationOutsideOfEventStream(), None);
-    let rect = NSRect::new(point, NSSize::new(1.0, 1.0));
-    picker.showRelativeToRect_ofView_preferredEdge(rect, &view, NSRectEdge::MinY);
-}
-
 /// How far down the main window the pointer is, in points, if over it.
 pub fn pointer_y() -> Option<i32> {
     let mtm = MainThreadMarker::new()?;
@@ -1890,13 +1735,6 @@ pub fn mouse_down() -> bool {
 pub fn app_active() -> bool {
     let mtm = MainThreadMarker::new().expect("main thread");
     NSApp(mtm).isActive()
-}
-
-/// Puts a link on the clipboard.
-pub fn copy(url: &str) {
-    let pasteboard = NSPasteboard::generalPasteboard();
-    pasteboard.clearContents();
-    pasteboard.setString_forType(&NSString::from_str(url), unsafe { NSPasteboardTypeString });
 }
 
 /// Puts the image at `url` on the pasteboard, fetched away from the main thread.

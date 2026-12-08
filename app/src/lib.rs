@@ -9,9 +9,13 @@ mod command;
 mod command_bar;
 #[path = "engine_chrome/mod.rs"]
 mod engine;
-// The settings, which only the commands name so far.
+// The sidebar's menus, of which this engine runs the items its commands do.
+#[allow(dead_code)]
+mod menu;
 #[path = "chrome/overlay.rs"]
 mod overlay;
+mod popup_menu;
+// The settings, which only the commands name so far.
 #[allow(dead_code)]
 mod settings;
 mod sidebar_state;
