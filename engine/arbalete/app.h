@@ -1,0 +1,50 @@
+// Copyright 2026 The Arbalete Authors
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+
+// The C interface between Chromium and the Rust app (decision 0020, section 9). Chromium loads
+// the app, libarbalete.dylib, and calls its arbalete_engine_* functions; the app calls back
+// through the ArbaleteEngine it gets at startup. app/src/engine_chrome mirrors this file.
+//
+// Everything runs on the UI thread. Strings are UTF-8, NUL-terminated and lent for the call only.
+// A window is its browser's SessionID; a page is its tab's handle, never 0.
+
+#ifndef ARBALETE_APP_H_
+#define ARBALETE_APP_H_
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// What the app calls in Chromium.
+typedef struct {
+  // Opens `url` in a new background tab at the end of the window's tabs: its page, or 0 for a
+  // window that is gone.
+  int32_t (*open_page)(int32_t window, const char* url);
+  // Runs `task(context)` in `delay_ms` milliseconds, 0 for once the current work is done.
+  void (*post)(void (*task)(void* context), void* context, int64_t delay_ms);
+} ArbaleteEngine;
+
+// What Chromium calls in the app.
+
+// Once, before the first window. `engine` outlives the app.
+void arbalete_engine_start(const ArbaleteEngine* engine);
+
+// The window opened. `sidebar`, an NSView, covers the column Chrome keeps for its vertical tabs,
+// and lives as long as the window.
+void arbalete_engine_window_opened(int32_t window, void* sidebar);
+void arbalete_engine_window_closed(int32_t window);
+
+// The page shows in the window: it opened there, or moved there from another window.
+void arbalete_engine_page_opened(int32_t window, int32_t page);
+void arbalete_engine_page_title_changed(int32_t page, const char* title);
+// The page's primary frame committed a navigation to `url`.
+void arbalete_engine_page_url_changed(int32_t page, const char* url);
+void arbalete_engine_page_closed(int32_t page);
+
+#ifdef __cplusplus
+}  // extern "C"
+#endif
+
+#endif  // ARBALETE_APP_H_

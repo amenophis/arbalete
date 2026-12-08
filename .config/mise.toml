@@ -94,6 +94,8 @@ depends = ["sparkle"]
 run = [
   "cargo fmt --all --check",
   "cargo clippy --workspace --all-targets -- -D warnings",
+  # The //chrome engine's build of the app (decision 0020, step 4).
+  "cargo clippy -p arbalete --lib --no-default-features --features chrome -- -D warnings",
   "cargo test --workspace",
   "cargo deny check",
 ]
@@ -189,6 +191,11 @@ run = [
   "rm -rf target/dmg && mkdir -p target/dmg",
   "version=$(sed -n 's/^version = \"\\(.*\\)\"/\\1/p' app/Cargo.toml) && dmgbuild -s packaging/dmg/settings.py -D app=target/bundle/Arbalete.app Arbalete \"target/dmg/Arbalete-$version-arm64.dmg\" && cd target/dmg && shasum -a 256 \"Arbalete-$version-arm64.dmg\" | tee \"Arbalete-$version-arm64.dmg.sha256\"",
 ]
+
+[tasks.chrome]
+description = "Build the app as the library Chromium loads, for the //chrome engine (engine/README.md)"
+depends = ["sparkle"]
+run = "cargo rustc -p arbalete --lib --release --no-default-features --features chrome --crate-type cdylib"
 
 [tasks.website]
 description = "Build the website into website/dist"

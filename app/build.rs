@@ -73,7 +73,8 @@ fn main() {
         fs::write(&stamp, &hash).expect("the library's hash");
     }
     println!("cargo:rustc-link-search=native={}", dir.display());
-    println!("cargo:rustc-link-lib=static=ArbaleteUI");
+    // Linked where the app is, not copied into the package's library, which CEF's build leaves empty.
+    println!("cargo:rustc-link-lib=static:-bundle=ArbaleteUI");
     // The classes only AppleScript names, which nothing links to (macos/Scripting.swift), are
     // kept too, in the app: the helpers have no interface.
     println!("cargo:rustc-link-arg-bin=arbalete=-ObjC");
