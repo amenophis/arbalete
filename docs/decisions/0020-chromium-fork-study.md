@@ -687,3 +687,24 @@ factory is set with `set_view_factory_for_testing`, Chrome's one hook for anothe
 an upstream rename of the hook would need one, recorded here. Sharing the screen goes through Chrome's own
 desktop media picker, a dialog over the page, with no code of ours. Not ported yet: asking before a page
 opens another app (Chrome's external protocol dialog), the site controls, and the CEF build's own picker.
+
+## 15. Split View (step 4)
+
+Arbalete's split holds up to four pages, side by side or one above the other, as Arc's does. Chrome's own
+split holds two (`TabStripModel` checks for one or two tabs, and `MultiContentsView` has a start view and an
+end view), so it is turned off (`kSplitViewDragAndDropEnabled`, which a link dropped on the page's edge
+would use). Chrome still shows the active page, in its own view, and the engine shows the
+split's other pages in web views of its own, over the same room (`show_panes`, the pages in order with their
+parts of the room). One new patch, the fifth, `05-multi_contents_view-cc.patch`: `MultiContentsView` asks
+`arbalete::ActivePane` where the active page goes while a split of ours shows, rather than filling the room
+with it. It is the one place Chrome lays the active page out, with no hook to give it another place. Chrome
+attaches a page to its own view as it activates it, so every page the engine shows leaves its view as the
+active tab is about to change, and as a page it shows leaves the window or swaps its contents. The app then
+shows the split again with the new active page. A click in another page of the split selects it once
+the button is up (`page_clicked`, from the page's mouse-down, not its focus, which a page takes as it moves
+between views).
+The model's split commands are ported: split, separate, open in a split, switch, close and flip panes, and
+even out two of them. Not ported yet: the handles that resize the panes, the panes' bars and the focused
+pane's outline, dropping a tab onto the page to split it, adding a pane from the Command Bar, the toast
+for a full split, and Chrome's sad tab for a crashed page beside the active one. A page beside the active
+one is a background tab to Chrome: its permission prompts wait until it is selected.
