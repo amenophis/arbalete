@@ -234,7 +234,7 @@ private struct DarkBlur: NSViewRepresentable {
 }
 
 /// Takes a click at once, the window being key or not, like Arc's sidebar.
-private final class FirstClickHost<Content: View>: NSHostingView<Content> {
+final class FirstClickHost<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
