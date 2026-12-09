@@ -1032,6 +1032,12 @@ pub fn command(window: Window, command: Command) {
         Command::ImportReady => crate::import::send_sources(window),
         Command::CloseImport => crate::import::close(window),
         Command::Import(choices) => crate::import::run(window, choices),
+        // One Chrome profile holds every profile's extensions.
+        Command::InstallExtensions(list) => {
+            for extension in list {
+                engine::install_extension(window, &extension.id);
+            }
+        }
         Command::OpenFullDiskAccess => crate::import::open_full_disk_access(),
         Command::NewBoost
         | Command::EditBoost(_)

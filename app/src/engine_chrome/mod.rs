@@ -43,6 +43,8 @@ pub struct Engine {
     send_devtools: unsafe extern "C" fn(page: i32, message: *const c_char),
     mute_page: unsafe extern "C" fn(page: i32, muted: bool),
     import_history: unsafe extern "C" fn(window: i32, json: *const c_char),
+    has_extension: unsafe extern "C" fn(window: i32, id: *const c_char) -> bool,
+    install_extension: unsafe extern "C" fn(window: i32, id: *const c_char),
 }
 
 static ENGINE: OnceLock<&'static Engine> = OnceLock::new();
@@ -157,6 +159,19 @@ pub fn history_json(entries: &[arbalete_core::history::Entry]) -> String {
         })
         .collect();
     serde_json::Value::from(list).to_string()
+}
+
+/// Whether the extension `id` is installed in `window`'s profile.
+pub fn has_extension(window: Window, id: &str) -> bool {
+    CString::new(id).is_ok_and(|id| unsafe { (engine().has_extension)(window.0, id.as_ptr()) })
+}
+
+/// Installs the extension `id` from the Chrome Web Store into `window`'s profile, without asking:
+/// the user picked it.
+pub fn install_extension(window: Window, id: &str) {
+    if let Ok(id) = CString::new(id) {
+        unsafe { (engine().install_extension)(window.0, id.as_ptr()) };
+    }
 }
 
 /// Adds pages imported from another browser (`history_json`) to the history of `window`'s

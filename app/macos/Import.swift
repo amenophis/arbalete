@@ -135,7 +135,7 @@ final class ImportModel: ObservableObject {
         runAfterShowing { $0.app.run("import", jsonObject(picked)) }
     }
 
-    /// Adds the extensions picked, then closes: Chromium asks to confirm each one.
+    /// Adds the extensions picked, then closes.
     func addExtensions() {
         let picked = found.filter(adding.contains)
         if !picked.isEmpty { app.run("install-extensions", jsonObject(picked)) }
@@ -241,7 +241,7 @@ struct ImportExtensionsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Add your extensions").font(.title2.bold())
-            Text("Arbalete adds them from the Chrome Web Store, one at a time: confirm each one as it asks.")
+            Text("Arbalete adds them from the Chrome Web Store.")
                 .foregroundStyle(.secondary)
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {

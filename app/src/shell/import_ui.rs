@@ -132,7 +132,7 @@ pub(super) fn run_import(choices: Vec<Choice>) {
     let browsers = SOURCES.take();
     thread::spawn(move || {
         let sources = import::read(&browsers, &choices);
-        let found = importable_extensions(&browsers, &choices);
+        let found = import::importable_extensions(&browsers, &choices);
         let arc = arc_boosts(&browsers, &choices);
         let keys = import_cookies::read_keys(&browsers, &choices);
         let cookies = import_cookies::read(&browsers, &choices, &keys);
@@ -143,22 +143,6 @@ pub(super) fn run_import(choices: Vec<Choice>) {
         let read = Arc::new(Mutex::new(Some((sources, found, arc, secrets))));
         engine::post(move || apply_read(read));
     });
-}
-
-/// The Chrome Web Store extensions of each chosen profile of a Chromium browser, Arc included,
-/// by its browser's and its own index (decision 0008).
-type Found = HashMap<(usize, usize), Vec<extensions::Installed>>;
-
-fn importable_extensions(browsers: &[browsers::Browser], choices: &[Choice]) -> Found {
-    let found = choices.iter().filter_map(|choice| {
-        let browser = browsers.get(choice.browser)?;
-        let profile = browser.profiles.get(choice.profile)?;
-        matches!(browser.family, Family::Chromium | Family::Arc).then(|| {
-            let list = extensions::importable(&profile.path);
-            ((choice.browser, choice.profile), list)
-        })
-    });
-    found.collect()
 }
 
 /// Arc's Boosts, for each chosen profile of Arc, by its browser's and its own index: Arc's
@@ -186,7 +170,7 @@ type Secrets = (import_cookies::Found, import_passwords::Found);
 
 /// The chosen profiles read, their extensions, Arc's Boosts and their cookies and passwords,
 /// handed to the UI thread.
-type Read = Arc<Mutex<Option<(Vec<import::Source>, Found, ArcBoosts, Secrets)>>>;
+type Read = Arc<Mutex<Option<(Vec<import::Source>, import::Found, ArcBoosts, Secrets)>>>;
 
 fn apply_read(read: Read) {
     let read = read.lock().ok().and_then(|mut read| read.take());
@@ -196,7 +180,10 @@ fn apply_read(read: Read) {
 
 /// The extensions to offer once an import is done: those found in each browser profile imported,
 /// but not yet in the profile it went into, with the icon in the other browser's folder.
-fn offered_extensions(targets: &[(Choice, ProfileId)], found: &Found) -> Vec<serde_json::Value> {
+fn offered_extensions(
+    targets: &[(Choice, ProfileId)],
+    found: &import::Found,
+) -> Vec<serde_json::Value> {
     let mut seen = HashSet::new();
     let mut offered = Vec::new();
     for (choice, profile) in targets {
@@ -225,7 +212,7 @@ fn offered_extensions(targets: &[(Choice, ProfileId)], found: &Found) -> Vec<ser
 /// a thread of their own.
 fn apply_import(
     sources: Vec<import::Source>,
-    found: &Found,
+    found: &import::Found,
     mut arc: ArcBoosts,
     (cookies, passwords): Secrets,
 ) {
