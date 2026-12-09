@@ -24,6 +24,7 @@ mod files;
 // The sidebar's menus, of which this engine runs the items its commands do.
 #[path = "chrome/import.rs"]
 mod import;
+mod keychain;
 mod links;
 #[path = "chrome/little.rs"]
 mod little;

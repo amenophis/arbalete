@@ -10,6 +10,8 @@ mod extensions;
 #[cfg(target_os = "macos")]
 mod files;
 #[cfg(target_os = "macos")]
+mod keychain;
+#[cfg(target_os = "macos")]
 mod links;
 #[cfg(target_os = "macos")]
 mod mac;

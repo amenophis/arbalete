@@ -97,6 +97,15 @@ typedef struct {
   // Installs the extension `id` from the Chrome Web Store into the window's profile, without
   // Chrome's prompt or bubble: an import found it and the user picked it (decision 0008).
   void (*install_extension)(int32_t window, const char* id);
+  // Adds cookies imported from another browser to the window's profile, but those it has (same
+  // name, domain and path): `json`, a list of {"host", "name", "value", "path", "creation",
+  // "last_access", "expires" (null for a session cookie), "secure", "http_only", "same_site",
+  // "priority"}, as Chromium stores them, times in microseconds since 1601. Secret: never logged.
+  void (*import_cookies)(int32_t window, const char* json);
+  // Adds passwords imported from another browser to the window's profile's store, but those it
+  // has for the same site and user name: `json`, a list of {"url", "username", "password"}.
+  // Secret: never logged.
+  void (*import_passwords)(int32_t window, const char* json);
 } ArbaleteEngine;
 
 // What Chromium calls in the app.

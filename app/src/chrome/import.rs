@@ -1,15 +1,17 @@
 //! The import assistant on //chrome (decision 0020, section 22): the CEF build's
 //! (app/src/shell/import_ui.rs), over the window's room. Other browsers' Spaces, tabs, Easels and
-//! Arc's Boosts come into the sidebar's model, their history into Chrome's, and the extensions
-//! the user picks among those found into Chrome's.
+//! Arc's Boosts come into the sidebar's model; their history, their cookies, their saved passwords
+//! and the extensions the user picks among those found into Chrome's.
 //!
-//! Not ported yet: the cookies and the passwords, and the welcome flow.
+//! Not ported yet: the welcome flow.
 
 use crate::engine::{self, Window};
 use crate::ui;
 use arbalete_core::boosts::Boost;
 use arbalete_core::favicon;
-use arbalete_core::import::{self, Choice, arc_boosts, arc_easels, browsers, browsers::Family};
+use arbalete_core::import::{
+    self, Choice, arc_boosts, arc_easels, browsers, browsers::Family, safe_storage, secrets,
+};
 use arbalete_core::sidebar::{ProfileId, Sidebar};
 use serde_json::json;
 use std::cell::{Cell, RefCell};
@@ -33,6 +35,18 @@ fn user_home() -> PathBuf {
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
         .unwrap_or_default()
+}
+
+/// Reads a browser's key in the user's keychain, by its service: macOS asks the user. Tests,
+/// whose `ARBALETE_HOME` holds browsers of their own, give their key in
+/// `ARBALETE_TEST_SAFE_STORAGE` instead: they never read the keychain.
+fn browser_key(service: &str) -> Result<Option<Vec<u8>>, ()> {
+    if std::env::var_os("ARBALETE_HOME").is_some() {
+        return Ok(std::env::var("ARBALETE_TEST_SAFE_STORAGE")
+            .ok()
+            .map(String::into_bytes));
+    }
+    crate::keychain::read_browser_key(service)
 }
 
 /// Shows the assistant over the window's room, with the browsers found now; not while an import
@@ -89,8 +103,7 @@ pub fn send_sources(window: Window) {
                 json!({
                     "name": browser.name,
                     "arc": browser.family == Family::Arc,
-                    // The cookies and passwords wait for their own port.
-                    "cookies": false,
+                        "cookies": safe_storage::service(browser.name).is_some(),
                     "profiles": profiles.collect::<Vec<_>>(),
                 })
             })
@@ -135,13 +148,29 @@ pub fn run(window: Window, choices: Vec<Choice>) {
         // Data a reader cannot make sense of imports nothing, rather than leave the assistant
         // waiting forever.
         let read = std::panic::catch_unwind(|| {
-            let sources = import::read(&browsers, &choices);
-            let found = import::importable_extensions(&browsers, &choices);
-            (sources, read_arc_boosts(&browsers, &choices), found)
+            let keys = secrets::read_keys(&browsers, &choices, browser_key);
+            // The browsers' keys go once read: what they decrypted is all the import needs.
+            Read {
+                sources: import::read(&browsers, &choices),
+                boosts: read_arc_boosts(&browsers, &choices),
+                found: import::importable_extensions(&browsers, &choices),
+                cookies: secrets::read_cookies(&browsers, &choices, &keys),
+                passwords: secrets::read_passwords(&browsers, &choices, &keys),
+            }
         });
-        let (sources, boosts, found) = read.unwrap_or_default();
-        engine::post(move || apply(window, sources, boosts, &found));
+        let read = read.unwrap_or_default();
+        engine::post(move || apply(window, read));
     });
+}
+
+/// What the import's thread read, for the main one.
+#[derive(Default)]
+struct Read {
+    sources: Vec<import::Source>,
+    boosts: ArcBoosts,
+    found: import::Found,
+    cookies: secrets::Cookies,
+    passwords: secrets::Passwords,
 }
 
 fn read_arc_boosts(browsers: &[browsers::Browser], choices: &[Choice]) -> ArcBoosts {
@@ -162,12 +191,14 @@ fn read_arc_boosts(browsers: &[browsers::Browser], choices: &[Choice]) -> ArcBoo
 
 /// Adds the browser profiles read to the window's sidebar as it is now, and shows the first
 /// Space imported with its first tab, as the CEF build does; their history goes to Chrome's.
-fn apply(
-    window: Window,
-    sources: Vec<import::Source>,
-    mut boosts: ArcBoosts,
-    found: &import::Found,
-) {
+fn apply(window: Window, read: Read) {
+    let Read {
+        sources,
+        mut boosts,
+        found,
+        mut cookies,
+        mut passwords,
+    } = read;
     IMPORTING.set(false);
     for window in crate::tabs::windows() {
         ui::place(window, "import", None);
@@ -225,13 +256,34 @@ fn apply(
             eprintln!("cannot import Arc's Easel: {error:?}");
         }
     }
+    // The cookies and passwords go to Chrome's profile, which holds every profile's: in one
+    // call each, the first browser's winning when two have the same.
+    let (mut all_cookies, mut all_passwords, mut errors) = (Vec::new(), Vec::new(), Vec::new());
     for (choice, profile) in &imported.targets {
-        if let Some(list) = boosts.remove(&(choice.browser, choice.profile)) {
+        let key = (choice.browser, choice.profile);
+        if let Some(list) = boosts.remove(&key) {
             crate::boosts::import(*profile, list);
         }
+        match cookies.remove(&key) {
+            Some(Ok(list)) => all_cookies.extend(list),
+            Some(Err(error)) => errors.push(error),
+            None => {}
+        }
+        match passwords.remove(&key) {
+            Some(Ok(list)) => all_passwords.extend(list),
+            Some(Err(error)) => errors.push(error),
+            None => {}
+        }
     }
+    if !all_cookies.is_empty() {
+        engine::import_cookies(window, &all_cookies);
+    }
+    if !all_passwords.is_empty() {
+        engine::import_passwords(window, &all_passwords);
+    }
+    tell(window, all_cookies.len(), all_passwords.len(), &errors);
     // The assistant goes on with the extensions found, to add or not.
-    let offered = offered_extensions(window, &imported.targets, found);
+    let offered = offered_extensions(window, &imported.targets, &found);
     if still_open && !offered.is_empty() && place(window) {
         let detail = json!({ "extensions": offered });
         ui::send_surface(window, "import", "arbalete:extensions", &detail.to_string());
@@ -271,4 +323,20 @@ fn offered_extensions(
         }
     }
     offered
+}
+
+/// Tells how the cookies and passwords went, as the CEF build does: the first browser whose
+/// cookies or passwords were not imported, or how many were.
+fn tell(window: Window, cookies: usize, passwords: usize, errors: &[String]) {
+    let text = match (errors.first(), cookies, passwords) {
+        (Some(error), _, _) => error.clone(),
+        (None, 0, 0) => return,
+        (None, cookies, 0) => format!("{cookies} cookies imported: you stay signed in"),
+        (None, 0, passwords) => format!("{passwords} passwords imported"),
+        (None, cookies, passwords) => {
+            format!("{cookies} cookies and {passwords} passwords imported: you stay signed in")
+        }
+    };
+    let toast = json!({ "text": text, "icon": "key" });
+    ui::send_surface(window, "toast", "show", &toast.to_string());
 }
