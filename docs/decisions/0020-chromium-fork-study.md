@@ -920,3 +920,26 @@ sight, until the flow ends.
   engine has Chrome's menu, where those keys are not Arbalete's yet, so the flow ends at the
   default browser step.
 - **No engine change.**
+
+## 26. AppleScript (step 4)
+
+Decision 0017's dictionary and objects come as they are (`Arbalete.sdef`, `Scripting.swift`).
+They read the //chrome windows' interfaces as they read the CEF build's: each window's model, its
+state and its host window. They act through the same commands.
+
+- **The dictionary.** Chromium's bundle names `scripting.sdef` as its dictionary. A patch,
+  `10-chrome_BUILD-gn.patch`, makes that file Arbalete's: `build.sh` copies
+  `app/resources/mac/Arbalete.sdef` into `//arbalete`. Chrome's own scripting classes stay built,
+  but no term names them, and Chrome's "Allow JavaScript from Apple Events" setting no longer
+  applies. As in the CEF build, `execute` runs without a setting to allow it.
+- **`execute`** runs its script through the app's DevTools session in the tab's page (section 18),
+  with the CEF build's `Runtime.evaluate` and its reading of the result, which both builds share
+  (`javascript.rs`). A tab without a loaded page, discarded or never shown, fails, and so does a
+  script whose page closes, is discarded or loses its session before it ends, rather than
+  waiting for an answer that will not come.
+- **`make new window`** opens one as Chrome's New Window does: a new engine call, `open_window`.
+- **The library** keeps `Scripting.swift`'s classes, which only the dictionary names, through one
+  symbol it must link (`build.rs`); the CEF build's app keeps every class.
+
+A script sending Apple events to the app needs the user's Automation consent, once per app, as for
+any app.
