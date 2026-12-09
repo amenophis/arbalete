@@ -1743,6 +1743,12 @@ void OpenWindow(int32_t window) {
   }
 }
 
+void ToggleDevTools(int32_t window) {
+  if (Window* open = Find(window)) {
+    chrome::ExecuteCommand(open->browser(), IDC_DEV_TOOLS_TOGGLE);
+  }
+}
+
 bool HasExtension(int32_t window, const char* id) {
   Window* open = Find(window);
   return open && extensions::ExtensionRegistry::Get(open->browser()->GetProfile())
@@ -1943,7 +1949,8 @@ constexpr ArbaleteEngine kEngine = {
     &StopPage,    &LoadPage, &FocusPage,          &MovePage,     &CancelDownload,
     &AnswerPermission, &ShowPanes, &OpenLittle, &OpenPeek, &ClosePeek,
     &PeekPage, &SendDevTools, &MutePage, &ImportHistory, &HasExtension, &InstallExtension,
-    &ImportCookies, &ImportPasswords, &OpenWindow};
+    &ImportCookies, &ImportPasswords, &OpenWindow,
+    &ToggleDevTools};
 
 // Whether the app started, with the first window it drives.
 bool& Started() {
