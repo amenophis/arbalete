@@ -805,3 +805,18 @@ Not ported yet: live captures, which follow the page; the Easel in Peek; the lib
 Library; an Easel in a split, and capturing a page in one; showing a new Easel made from a
 capture, which the CEF build shows in Peek; and sweeping the boards of Easels no longer in any
 sidebar.
+
+## 20. Sound and media players (step 4)
+
+The tabs' speakers and the sidebar's media players come as in the CEF build (decision 0014), through
+the page's DevTools session of section 18, with the CEF build's scripts, now files both builds
+include: each frame's watch of its media in a world of its own, frames of other sites through their
+own sessions, and the page's Media Session actions kept for the players' buttons. A page is hidden
+while no window shows it, alone or in a split, which the tab model knows as it lays the windows out.
+Muting is the engine's one new call (`mute_page`), Chrome's `SetTabAudioMuted` with the tab speaker's
+reason, which Chrome's sound setting leaves alone as the tab navigates; the app gives it again to the
+new contents of a tab Chrome discards. No new patch.
+
+Not ported yet: a call's player, its microphone, camera and leave buttons, which wait for the engine
+to tell which pages use the camera or the microphone; and waking a page Chrome froze, which the CEF
+build does as its player plays it.
