@@ -41,6 +41,7 @@ pub struct Engine {
     close_peek: unsafe extern "C" fn(window: i32),
     peek_page: unsafe extern "C" fn(window: i32, action: i32),
     send_devtools: unsafe extern "C" fn(page: i32, message: *const c_char),
+    mute_page: unsafe extern "C" fn(page: i32, muted: bool),
 }
 
 static ENGINE: OnceLock<&'static Engine> = OnceLock::new();
@@ -174,6 +175,11 @@ impl Page {
     /// Reloads the page, from the network rather than its cache if `bypass_cache`.
     pub fn reload(self, bypass_cache: bool) {
         unsafe { (engine().reload_page)(self.0, bypass_cache) };
+    }
+
+    /// Mutes the page, or gives it its sound back.
+    pub fn set_muted(self, muted: bool) {
+        unsafe { (engine().mute_page)(self.0, muted) };
     }
 
     /// Stops the page loading.

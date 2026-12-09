@@ -19,9 +19,18 @@ thread_local! {
 
 /// Sends `page` a message, and gives its id, which its answer has.
 pub fn send(page: Page, method: &str, params: serde_json::Value) -> i64 {
+    send_in(page, None, method, params)
+}
+
+/// Sends a message to `page`, or to one of its frames that runs apart, by its `session`.
+pub fn send_in(page: Page, session: Option<&str>, method: &str, params: serde_json::Value) -> i64 {
     let id = NEXT.get();
     NEXT.set(id + 1);
-    page.send_devtools(&json!({ "id": id, "method": method, "params": params }).to_string());
+    let mut message = json!({ "id": id, "method": method, "params": params });
+    if let Some(session) = session {
+        message["sessionId"] = json!(session);
+    }
+    page.send_devtools(&message.to_string());
     id
 }
 
@@ -50,7 +59,14 @@ pub fn message(page: Page, message: &serde_json::Value) {
     match waiting {
         Some((_, answer)) => answer(message),
         // Chromium let the session go: the next one starts from nothing.
-        None if message["method"] == "Inspector.detached" => crate::boosts::page_ready(page),
-        None => crate::boosts::devtools_message(page, message),
+        // Chromium let the page's session go; a frame's going is not the page's.
+        None if message["method"] == "Inspector.detached" && message["sessionId"].is_null() => {
+            crate::boosts::page_ready(page);
+            crate::media::page_ready(page);
+        }
+        None => {
+            crate::boosts::devtools_message(page, message);
+            crate::media::message(page, message);
+        }
     }
 }
