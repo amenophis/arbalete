@@ -850,5 +850,22 @@ a thread of the app's and parsed on one of Chrome's, as the CEF build merges it 
 own. The engine's `post` now
 takes work from any thread onto the main one, which the import's thread needs. No new patch.
 
-Not ported yet: the extensions an import finds, offered once it is done; the cookies and the saved
-passwords; and the welcome flow, which imports at the first launch.
+Not ported yet: the cookies and the saved passwords, and the welcome flow, which imports at the
+first launch.
+
+## 23. The extensions an import finds (step 4)
+
+As in the CEF build (decision 0008), the assistant goes on, once an import is done, with the Chrome
+Web Store extensions of the Chromium profiles imported, Arc's included, each with a switch, all on.
+Those already in Chrome's profile are left out. That profile holds every profile of the sidebar on
+this engine, so an extension found twice is offered once. "Add" installs those left on, as decision
+0008 does with its patched CEF: Chrome's own `WebstoreInstallWithPrompt`, with no prompt and no
+bubble, which still checks the store's signature, its blocklist and the manifest the store gives.
+Here that is a subclass in the engine, not a patch. The engine has two new calls:
+`has_extension`, which says whether a profile has an extension, and `install_extension`.
+
+The reading of a profile's extensions, from its `Secure Preferences` and their manifests, moves
+from the CEF build's code into the core, which both builds share.
+
+The package Chrome downloads for each is not the user's download: the downloads list leaves it out,
+as it does Chrome's own.
