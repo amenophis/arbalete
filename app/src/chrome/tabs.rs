@@ -15,12 +15,13 @@
 //! Every change is applied once the current work is done (`changed`), never while Chromium is
 //! calling the app: what the app asks Chromium calls it back at once.
 
-use crate::command::Command;
+use crate::command::{Command, MediaAction};
 use crate::engine::{self, ExtensionAction, Page, Window};
 use crate::menu::{self, Action};
 use crate::overlay::{self, Overlay};
 use crate::sidebar_state::{Tree, favicon_url};
 use crate::ui;
+use arbalete_core::boosts;
 use arbalete_core::easel;
 use arbalete_core::favicon;
 use arbalete_core::sidebar::{Error, NodeId, NodeKind, ProfileId, Sidebar, SpaceId, Tab, View};
@@ -89,6 +90,7 @@ thread_local! {
     static APP: RefCell<App> = RefCell::default();
     static OPENING: Cell<Option<Opening>> = const { Cell::new(None) };
     static PENDING: Cell<bool> = const { Cell::new(false) };
+    static STATE_PENDING: Cell<bool> = const { Cell::new(false) };
     static LOADED: Cell<bool> = const { Cell::new(false) };
     static SAVE_POSTED: Cell<bool> = const { Cell::new(false) };
 }
@@ -302,6 +304,7 @@ pub fn page_profile(page: Option<Page>) -> ProfileId {
 
 pub fn window_closed(window: Window) {
     crate::permission_prompt::closed(window);
+    crate::media::window_closed(window);
     if !with(|app| app.drives(window)) {
         return;
     }
@@ -353,6 +356,7 @@ pub fn page_opened(window: Window, page: Page, _opener: Option<Page>) {
             return;
         }
         crate::boosts::page_ready(page);
+        crate::media::page_ready(page);
         match claimed {
             Some(Opening::Tab(tab)) => {
                 app.pages.insert(tab, page);
@@ -380,6 +384,18 @@ pub fn page_opened(window: Window, page: Page, _opener: Option<Page>) {
             }
         }
     });
+    engine::post(move || mute(page));
+}
+
+/// Mutes a page as its tab says: Chrome's new contents for a tab come with their sound.
+fn mute(page: Page) {
+    let muted = with(|app| match &app.sidebar.node(*app.tabs.get(&page)?)?.kind {
+        NodeKind::Tab(tab) => Some(tab.muted),
+        _ => None,
+    });
+    if let Some(muted) = muted {
+        page.set_muted(muted);
+    }
 }
 
 /// Moves a Little Arbalete window's page, on `url`, into the focused window, as a tab of
@@ -545,6 +561,8 @@ pub fn page_loading(page: Page, loading: bool) {
 pub fn page_discarded(page: Page) {
     // Its contents may be new ones, with a new DevTools session.
     crate::boosts::page_ready(page);
+    crate::media::page_ready(page);
+    engine::post(move || mute(page));
     update(|app| {
         app.loading.remove(&page);
         app.discarded.insert(page);
@@ -572,6 +590,7 @@ pub fn favicon_changed(page: Page, url: &str, png: &[u8]) {
 
 pub fn page_closed(page: Page) {
     crate::boosts::page_closed(page);
+    crate::media::page_closed(page);
     crate::devtools::page_closed(page);
     update(|app| {
         app.view_page(page);
@@ -963,6 +982,19 @@ pub fn command(window: Window, command: Command) {
                 crate::easels::scroll(window, page, [dx, dy, x, y]);
             }
         }
+        Command::ToggleMute(tab) => {
+            if with_mut(|app| app.sidebar.toggle_mute(tab)).is_ok()
+                && let Some(page) = with(|app| app.pages.get(&tab).copied())
+            {
+                mute(page);
+            }
+            changed();
+        }
+        Command::Media(tab, action) => {
+            if let Some(page) = with(|app| app.pages.get(&tab).copied()) {
+                media_command(page, action);
+            }
+        }
         Command::NewBoost
         | Command::EditBoost(_)
         | Command::ChangeBoost(..)
@@ -1108,6 +1140,7 @@ impl App {
     fn forget(&mut self, page: Page) {
         crate::boosts::page_closed(page);
         crate::devtools::page_closed(page);
+        crate::media::page_closed(page);
         self.located.remove(&page);
         self.discarded.remove(&page);
         self.loading.remove(&page);
@@ -1448,6 +1481,12 @@ fn show(window: Window, take: bool) -> Option<Page> {
         engine::activate_page(page);
     }
     engine::show_panes(window, &pages, &parts, stacked);
+    let showing = if pages.is_empty() {
+        shown.into_iter().collect()
+    } else {
+        pages.clone()
+    };
+    crate::media::showing(window, showing);
     // An Easel's board shows over its blank page, alone rather than in a split.
     let board = with(|app| {
         let tab = *app.tabs.get(&shown?)?;
@@ -1522,6 +1561,31 @@ fn take_page(page: Page, window: Window) {
     engine::move_page(page, window);
 }
 
+/// Acts on a page's media from its tab's player.
+fn media_command(page: Page, action: MediaAction) {
+    let name = match action {
+        MediaAction::Dismiss => return crate::media::dismiss(page),
+        MediaAction::Play => "play",
+        MediaAction::Pause => "pause",
+        MediaAction::PreviousTrack => "previoustrack",
+        MediaAction::NextTrack => "nexttrack",
+        // A call's, which this engine does not tell yet.
+        _ => return,
+    };
+    crate::media::run(page, name);
+}
+
+/// Sends the sidebars what they show again, once the current work is done: what a page plays
+/// changed.
+pub fn state_changed() {
+    if !STATE_PENDING.replace(true) {
+        engine::post(|| {
+            STATE_PENDING.set(false);
+            send_state();
+        });
+    }
+}
+
 /// Sends each window's sidebar what it shows.
 fn send_state() {
     let Some(focused) = with(|app| app.focused) else {
@@ -1552,6 +1616,7 @@ fn state_json(app: &App) -> serde_json::Value {
                 "title": tab.label(),
                 "favicon": favicon_url(profile, tab),
                 "muted": tab.muted,
+                "audible": app.pages.get(&id).is_some_and(|&page| crate::media::audible(page)),
                 "open": app.loaded(id),
             })
         },
@@ -1577,7 +1642,42 @@ fn state_json(app: &App) -> serde_json::Value {
             "popup": true,
         })).collect::<Vec<_>>(),
         "closed": [],
+        "players": players(app),
     })
+}
+
+/// The players of the tabs left playing media, of the Spaces the window reaches.
+fn players(app: &App) -> Vec<serde_json::Value> {
+    let sidebar = &app.sidebar;
+    let shown = sidebar.displayed().id;
+    let mut players: Vec<_> = app
+        .pages
+        .iter()
+        .filter(|&(&tab, _)| {
+            (sidebar.space_of(tab)).is_some_and(|space| sidebar.reaches(shown, space))
+        })
+        .filter_map(|(&tab, &page)| {
+            let player = crate::media::player(page)?;
+            let NodeKind::Tab(node) = &sidebar.node(tab)?.kind else {
+                return None;
+            };
+            let profile = sidebar.profile_of(tab)?;
+            let site = boosts::site(&node.url).unwrap_or_default();
+            Some(json!({
+                "tab": tab,
+                "title": player.title.as_deref().unwrap_or(node.label()),
+                "subtitle": player.artist.unwrap_or(site),
+                "artwork": player.artwork,
+                "favicon": favicon_url(profile, node),
+                "playing": player.playing,
+                "muted": node.muted,
+                "previous": player.previous,
+                "next": player.next,
+            }))
+        })
+        .collect();
+    players.sort_by_key(|player| player["tab"].as_u64());
+    players
 }
 
 #[cfg(test)]

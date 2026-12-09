@@ -48,6 +48,7 @@
 #include "chrome/browser/ui/extensions/extension_popup_types.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "chrome/browser/ui/tabs/tab_muted_utils.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
@@ -1662,12 +1663,19 @@ void SendDevTools(int32_t page, const char* message) {
   }
 }
 
+void MutePage(int32_t page, bool muted) {
+  if (content::WebContents* contents = ContentsOf(page)) {
+    // As the tab's speaker does: Chrome's sound setting leaves such a tab muted as it navigates.
+    SetTabAudioMuted(contents, muted, TabMutedReason::kAudioIndicator, std::string());
+  }
+}
+
 constexpr ArbaleteEngine kEngine = {
     &OpenPage,    &Post,     &RunExtensionAction, &ActivatePage, &ClosePage,
     &ArrangePages, &RestorePage, &GoPage,         &PageCanGo,    &ReloadPage,
     &StopPage,    &LoadPage, &FocusPage,          &MovePage,     &CancelDownload,
     &AnswerPermission, &ShowPanes, &OpenLittle, &OpenPeek, &ClosePeek,
-    &PeekPage, &SendDevTools};
+    &PeekPage, &SendDevTools, &MutePage};
 
 // Whether the app started, with the first window it drives.
 bool& Started() {

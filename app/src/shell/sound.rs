@@ -15,93 +15,12 @@ const WORLD: &str = "arbalete-sound";
 /// Tells, as it changes, whether a media element of the frame plays with sound and what its
 /// Media Session says it plays, from the first time one does, and that none does as the frame's
 /// document goes.
-const WATCH_SOUND: &str = r#"(() => {
-    const frame = Math.random().toString(36).slice(2);
-    let told = null;
-    // Media the page plays without adding it to its document, handed by HAND_DETACHED, and
-    // whether its Web Audio plays to the speakers.
-    const detached = new Set();
-    let webAudio = false;
-    const tell = (audible, content) => {
-        if ((!audible && told === null) || typeof __arbaleteSound !== "function") return;
-        const metadata = navigator.mediaSession?.metadata;
-        const said = JSON.stringify({ frame, audible, content, title: metadata?.title || null,
-            artist: metadata?.artist || null, artwork: metadata?.artwork?.at(-1)?.src || null });
-        if (said === told) return;
-        told = said;
-        __arbaleteSound(said);
-    };
-    // Content, worth a player, is what Chromium's Media Session holds: a media element playing
-    // with sound for 5 seconds or more, not a short sound, a call's stream or Web Audio.
-    const check = () => {
-        const playing = [...document.querySelectorAll("video, audio"), ...detached]
-            .filter((media) => !media.paused && !media.ended && !media.muted && media.volume > 0);
-        const content = playing.some((media) => !(media.srcObject instanceof MediaStream)
-            && media.duration >= 5);
-        tell(webAudio || playing.length > 0, content);
-    };
-    // Playing media's time updating also catches its Media Session's metadata changing, like a
-    // player going to its next track in the same media element.
-    const types = ["playing", "pause", "ended", "emptied", "volumechange", "loadedmetadata",
-        "timeupdate"];
-    for (const type of types) addEventListener(type, check, true);
-    for (const [type, on] of [["arbalete-audio-on", true], ["arbalete-audio-off", false]]) {
-        document.addEventListener(type, () => { webAudio = on; check(); });
-    }
-    // A detached media element's events reach neither its document nor its window.
-    document.addEventListener("arbalete-media", (event) => {
-        const media = event.relatedTarget;
-        if (!(media instanceof HTMLMediaElement) || detached.has(media)) return;
-        detached.add(media);
-        for (const type of types) media.addEventListener(type, check);
-    });
-    addEventListener("pageshow", check);
-    addEventListener("pagehide", () => tell(false));
-    check();
-})()"#;
+const WATCH_SOUND: &str = include_str!("watch-sound.js");
 
 /// Hands the sound's watch, in its world, each media element the page plays without adding it to
 /// its document, as the related target of an event on the document, and tells it whether a
 /// running audio context of the page plays to the speakers: only the page's world sees them.
-const HAND_DETACHED: &str = r#"(() => {
-    const hand = (media) => {
-        if (!media.isConnected) {
-            document.dispatchEvent(new FocusEvent("arbalete-media", { relatedTarget: media }));
-        }
-    };
-    const play = HTMLMediaElement.prototype.play;
-    HTMLMediaElement.prototype.play = function () {
-        hand(this);
-        return play.apply(this, arguments);
-    };
-    // A call's voices may play from a stream given to an element that plays it by itself.
-    const source = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "srcObject");
-    Object.defineProperty(HTMLMediaElement.prototype, "srcObject", { ...source, set(stream) {
-        hand(this);
-        source.set.call(this, stream);
-    } });
-    if (typeof AudioNode === "undefined") return;
-    const watched = new WeakSet();
-    const running = new Set();
-    const update = (context) => {
-        const before = running.size > 0;
-        if (context.state === "running") running.add(context); else running.delete(context);
-        if (before !== running.size > 0) {
-            document.dispatchEvent(new Event(running.size ? "arbalete-audio-on" : "arbalete-audio-off"));
-        }
-    };
-    const connect = AudioNode.prototype.connect;
-    AudioNode.prototype.connect = function (target) {
-        const context = this.context;
-        if (target instanceof AudioDestinationNode && context instanceof AudioContext
-            && !watched.has(context)) {
-            watched.add(context);
-            context.addEventListener("statechange", () => update(context));
-            update(context);
-        }
-        return connect.apply(this, arguments);
-    };
-})()"#;
+const HAND_DETACHED: &str = include_str!("hand-detached.js");
 
 /// Starts watching a tab's page's sound, in its documents to come and its current one.
 pub(super) fn sound_page_created(browser: Page) {

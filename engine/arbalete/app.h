@@ -84,6 +84,9 @@ typedef struct {
   // tab whose contents Chrome replaces, as it discards one (arbalete_engine_page_discarded), has a
   // new session.
   void (*send_devtools)(int32_t page, const char* message);
+  // Mutes the page, or gives it its sound back, as Chrome's tab speaker does: it stays so as it
+  // navigates. A tab whose contents Chrome replaces, as it discards one, is unmuted.
+  void (*mute_page)(int32_t page, bool muted);
 } ArbaleteEngine;
 
 // What Chromium calls in the app.

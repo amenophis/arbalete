@@ -38,52 +38,11 @@ pub(super) struct Session {
 /// Keeps the handlers a page gives its Media Session's actions, which the players run, and tells
 /// which it offers as the page sets its actions and says whether its microphone and camera are
 /// on. Runs in the page's world, where its handlers live.
-const KEEP_ACTIONS: &str = r#"(() => {
-    const session = navigator.mediaSession;
-    if (!session || "__arbaleteActions" in session) return;
-    const actions = {};
-    Object.defineProperty(session, "__arbaleteActions", { value: actions });
-    const on = { microphone: true, camera: true };
-    const tell = () => {
-        if (typeof __arbaleteSession !== "function") return;
-        __arbaleteSession(JSON.stringify({
-            previous: "previoustrack" in actions,
-            next: "nexttrack" in actions,
-            microphone: "togglemicrophone" in actions ? on.microphone : null,
-            camera: "togglecamera" in actions ? on.camera : null,
-            hangup: "hangup" in actions,
-        }));
-    };
-    Object.defineProperty(session, "__arbaleteTell", { value: tell });
-    const set = session.setActionHandler.bind(session);
-    session.setActionHandler = (action, handler) => {
-        set(action, handler);
-        if (handler) actions[action] = handler; else delete actions[action];
-        if (["previoustrack", "nexttrack", "togglemicrophone", "togglecamera", "hangup"].includes(action)) {
-            tell();
-        }
-    };
-    for (const [method, device] of [["setMicrophoneActive", "microphone"], ["setCameraActive", "camera"]]) {
-        const original = session[method]?.bind(session);
-        if (!original) continue;
-        session[method] = (active) => {
-            original(active);
-            on[device] = active;
-            tell();
-        };
-    }
-})()"#;
+const KEEP_ACTIONS: &str = include_str!("keep-actions.js");
 
 /// Runs a Media Session action in a frame: the page's own handler, or for playing and pausing
 /// without one, its media elements.
-const RUN_ACTION: &str = r#"((action) => {
-    const handler = navigator.mediaSession?.__arbaleteActions?.[action];
-    if (handler) return void handler({ action });
-    for (const media of document.querySelectorAll("video, audio")) {
-        if (action === "pause") media.pause();
-        else if (action === "play" && media.paused && !media.ended && media.currentTime > 0) media.play();
-    }
-})(ACTION)"#;
+const RUN_ACTION: &str = include_str!("run-action.js");
 
 /// Starts keeping a tab's page's Media Session actions, in its documents to come and its current
 /// one.

@@ -25,6 +25,8 @@ mod files;
 mod links;
 #[path = "chrome/little.rs"]
 mod little;
+#[path = "chrome/media.rs"]
+mod media;
 #[allow(dead_code)]
 mod menu;
 #[path = "chrome/overlay.rs"]
