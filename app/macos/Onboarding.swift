@@ -86,7 +86,10 @@ final class OnboardingModel: ObservableObject {
         if !(imported?.extensions.isEmpty ?? true) { steps.append(.extensions) }
         if imported == nil || !arcOnly { steps.append(.spaces) }
         if !wasDefault { steps.append(.browser) }
-        steps.append(.keys)
+        // Only with Arbalete's menu, which the //chrome engine does not have yet: its keys.
+        if tried.contains(where: { menuItem(NSApp.mainMenu, action: $0.action) != nil }) {
+            steps.append(.keys)
+        }
         return steps
     }
 
@@ -234,7 +237,7 @@ final class OnboardingModel: ObservableObject {
     }
 
     /// Adds the extensions picked once the flow ends, in the main window, where Chromium asks to
-    /// confirm each one; moves on meanwhile.
+    /// confirm each one with the CEF build's store tab; moves on meanwhile.
     func addExtensions() {
         let picked = imported?.extensions.filter(adding.contains) ?? []
         if !picked.isEmpty { app.run("install-extensions", jsonObject(picked)) }
@@ -849,7 +852,9 @@ private struct ExtensionsStep: View {
         VStack(alignment: .leading, spacing: 16) {
             StepHeading(
                 title: "Bring your extensions",
-                text: "Once you’re in, they come fresh from the Chrome Web Store, one at a time: say yes to each as it asks.")
+                text: !onChromeEngine
+                    ? "Once you’re in, they come fresh from the Chrome Web Store, one at a time: say yes to each as it asks."
+                    : "They come fresh from the Chrome Web Store.")
             let list = VStack(spacing: 4) {
                 ForEach(found, id: \.self) { row($0) }
             }

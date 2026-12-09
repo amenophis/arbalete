@@ -179,6 +179,7 @@ pub fn window_opened(window: Window, sidebar: *mut c_void) {
             app.place = session.place;
             app.windows = session.windows;
         });
+        with_sidebar(crate::welcome::loaded);
     }
     // Like the CEF build's, another window shows the displayed Space without a tab, on the
     // Command Bar.
@@ -234,15 +235,30 @@ pub fn import<R>(window: Window, change: impl FnOnce(&mut Sidebar) -> R) -> Opti
     })
 }
 
-/// The settings in the data directory, as the CEF build saves them, read once: this engine does
-/// not change them yet.
+/// The settings in the data directory, as the CEF build saves them, read once (change_settings).
 pub fn settings() -> crate::settings::Settings {
-    thread_local! {
-        static SETTINGS: crate::settings::Settings = data_dir().map_or_else(Default::default, |dir| {
+    SETTINGS.with_borrow(Clone::clone)
+}
+
+thread_local! {
+    static SETTINGS: RefCell<crate::settings::Settings> = RefCell::new(
+        data_dir().map_or_else(Default::default, |dir| {
             crate::settings::load(&dir.join(crate::settings::FILE_NAME))
-        });
+        }),
+    );
+}
+
+/// Changes the settings and saves them in the data directory, when there is one.
+pub fn change_settings(change: impl FnOnce(&mut crate::settings::Settings)) {
+    let settings = SETTINGS.with_borrow_mut(|settings| {
+        change(settings);
+        settings.clone()
+    });
+    if let Some(dir) = data_dir()
+        && let Err(error) = crate::settings::save(&settings, &dir.join(crate::settings::FILE_NAME))
+    {
+        eprintln!("cannot save the settings: {error}");
     }
-    SETTINGS.with(Clone::clone)
 }
 
 /// The saved session, or a new one; a file that cannot be read is set aside, so that the next
@@ -336,6 +352,7 @@ pub fn page_profile(page: Option<Page>) -> ProfileId {
 }
 
 pub fn window_closed(window: Window) {
+    crate::welcome::window_closed(window);
     crate::permission_prompt::closed(window);
     crate::media::window_closed(window);
     if !with(|app| app.drives(window)) {
@@ -725,6 +742,7 @@ pub fn command(window: Window, command: Command) {
     match command {
         Command::Ready => {
             send_state();
+            crate::welcome::ready(window);
             crate::downloads_ui::send(window);
             crate::permission_prompt::sync(window);
         }
@@ -1038,6 +1056,11 @@ pub fn command(window: Window, command: Command) {
                 engine::install_extension(window, &extension.id);
             }
         }
+        Command::ShowOnboarding => crate::welcome::show(window),
+        Command::OnboardingReady => crate::welcome::send(window),
+        Command::AddWorkSpace => crate::welcome::add_work_space(window),
+        Command::FinishOnboarding => crate::welcome::finish(window),
+        Command::CloseOnboarding => crate::welcome::close(window),
         Command::OpenFullDiskAccess => crate::import::open_full_disk_access(),
         Command::NewBoost
         | Command::EditBoost(_)

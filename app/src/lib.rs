@@ -52,3 +52,5 @@ mod sidebar_state;
 mod tabs;
 #[path = "chrome/ui.rs"]
 mod ui;
+#[path = "chrome/welcome.rs"]
+mod welcome;
