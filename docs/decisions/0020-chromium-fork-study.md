@@ -850,7 +850,7 @@ a thread of the app's and parsed on one of Chrome's, as the CEF build merges it 
 own. The engine's `post` now
 takes work from any thread onto the main one, which the import's thread needs. No new patch.
 
-Not ported yet: the welcome flow, which imports at the first launch.
+The welcome flow, which imports at the first launch, comes in section 25.
 
 ## 23. The extensions an import finds (step 4)
 
@@ -898,3 +898,25 @@ CEF build's rule (`mock_keychain` in `mac.rs`): a run on a data folder of its ow
 `--use-mock-keychain` does, and never reads or makes the user's real one, which a stray new item
 would replace. A test's fake browsers give their key in `ARBALETE_TEST_SAFE_STORAGE`, read only
 when `ARBALETE_HOME` points the import at a fake home: tests never read the keychain.
+
+## 25. The welcome flow (step 4)
+
+The welcome flow of decision 0007 comes as it is: the CEF build's window (`Onboarding.swift`).
+It is run by the model of the //chrome window it shows in front of, which waits behind it, out of
+sight, until the flow ends.
+
+- **When.** It shows at the very first launch, as the first window is ready: with no settings
+  saying it ended, and the sidebar untouched as the session loaded. Not without a data folder, as
+  in a scratch copy, where nothing would remember it ended. "Show Welcome" shows it again by hand,
+  or brings it to the front. The window it shows over closing closes it too, and it shows again at
+  the next launch.
+- **Ending.** Its end or "Skip setup" saves the `onboarded` setting, which this engine now writes.
+- **Importing.** Its import step runs the import assistant's import (sections 22 to 24). An
+  import the flow started tells the flow what came, rather than offering the extensions in the
+  assistant or telling the cookies and passwords in a toast. The extensions it picks are installed
+  at once, silently, rather than once the flow ends: no prompt or window comes in its way, and its
+  text no longer asks to confirm each, on this engine only.
+- **The shortcuts step** shows only with Arbalete's menu, whose keys it teaches and reads. This
+  engine has Chrome's menu, where those keys are not Arbalete's yet, so the flow ends at the
+  default browser step.
+- **No engine change.**
