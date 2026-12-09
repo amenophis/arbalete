@@ -93,6 +93,7 @@
 #include "content/public/browser/download_manager.h"
 #include "content/public/browser/file_select_listener.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/navigation_throttle.h"
 #include "content/public/browser/navigation_throttle_registry.h"
@@ -405,7 +406,11 @@ class PageObserver : public content::WebContentsObserver,
   void TitleWasSet(content::NavigationEntry*) override { SendTitle(); }
   void DidFinishNavigation(content::NavigationHandle* navigation) override {
     if (navigation->IsInPrimaryMainFrame() && navigation->HasCommitted()) {
-      GetApp()->page_url_changed(id_, navigation->GetURL().spec().c_str());
+      // The address as Chrome's address bar shows it: a page's source keeps `view-source:`.
+      content::NavigationEntry* entry =
+          web_contents()->GetController().GetLastCommittedEntry();
+      const GURL& url = entry ? entry->GetVirtualURL() : navigation->GetURL();
+      GetApp()->page_url_changed(id_, url.spec().c_str());
       // Chrome reports a title only as it changes: going back to an entry, whose title is
       // already known, reports none.
       SendTitle();
