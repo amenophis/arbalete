@@ -45,6 +45,8 @@ pub struct Engine {
     import_history: unsafe extern "C" fn(window: i32, json: *const c_char),
     has_extension: unsafe extern "C" fn(window: i32, id: *const c_char) -> bool,
     install_extension: unsafe extern "C" fn(window: i32, id: *const c_char),
+    import_cookies: unsafe extern "C" fn(window: i32, json: *const c_char),
+    import_passwords: unsafe extern "C" fn(window: i32, json: *const c_char),
 }
 
 static ENGINE: OnceLock<&'static Engine> = OnceLock::new();
@@ -159,6 +161,40 @@ pub fn history_json(entries: &[arbalete_core::history::Entry]) -> String {
         })
         .collect();
     serde_json::Value::from(list).to_string()
+}
+
+/// Adds cookies imported from another browser to `window`'s profile, but those it has. Their
+/// values are sign-ins: the JSON goes nowhere else.
+pub fn import_cookies(window: Window, cookies: &[arbalete_core::import::cookies::Cookie]) {
+    let list: Vec<_> = cookies
+        .iter()
+        .map(|cookie| {
+            serde_json::json!({
+                "host": cookie.host, "name": cookie.name, "value": cookie.value,
+                "path": cookie.path, "creation": cookie.creation,
+                "last_access": cookie.last_access, "expires": cookie.expires,
+                "secure": cookie.secure, "http_only": cookie.http_only,
+                "same_site": cookie.same_site, "priority": cookie.priority,
+            })
+        })
+        .collect();
+    if let Ok(json) = CString::new(serde_json::Value::from(list).to_string()) {
+        unsafe { (engine().import_cookies)(window.0, json.as_ptr()) };
+    }
+}
+
+/// Adds passwords imported from another browser to `window`'s profile, but those it has for the
+/// same site and user name. Secret, as the cookies.
+pub fn import_passwords(window: Window, passwords: &[arbalete_core::import::passwords::Password]) {
+    let list: Vec<_> = passwords
+        .iter()
+        .map(
+            |p| serde_json::json!({ "url": p.url, "username": p.username, "password": p.password }),
+        )
+        .collect();
+    if let Ok(json) = CString::new(serde_json::Value::from(list).to_string()) {
+        unsafe { (engine().import_passwords)(window.0, json.as_ptr()) };
+    }
 }
 
 /// Whether the extension `id` is installed in `window`'s profile.

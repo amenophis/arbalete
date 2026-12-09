@@ -2,14 +2,12 @@
 //! 0015): read with each browser's key on the import's thread, added by the password manager's
 //! own page, without a window, in the profile each went into.
 
-use super::import_cookies::{Keys, label};
 use super::*;
-use arbalete_core::import::cookies::Error;
-use arbalete_core::import::passwords::{self, Password};
+use arbalete_core::import::passwords::Password;
+use arbalete_core::import::secrets;
 
-/// The passwords of each chosen browser profile, by its browser's and its own index, or why they
-/// could not be read, as the user reads it.
-pub(super) type Found = HashMap<(usize, usize), Result<Vec<Password>, String>>;
+/// The passwords of each chosen browser profile, or why they could not be read.
+pub(super) type Found = secrets::Passwords;
 
 /// The page that adds them: Chromium's password manager, whose `passwordsPrivate` API stores a
 /// password as its "Add password" does.
@@ -17,26 +15,6 @@ const PAGE: &str = "chrome://password-manager/passwords";
 
 /// The page's title once every password is added, followed by how many were.
 const DONE: &str = "arbalete-passwords-added:";
-
-/// Reads the passwords of the chosen profiles that asked for them, with their browser's key.
-pub(super) fn read(browsers: &[browsers::Browser], choices: &[Choice], keys: &Keys) -> Found {
-    let found = choices.iter().filter(|choice| choice.passwords);
-    let found = found.filter_map(|choice| {
-        let browser = browsers.get(choice.browser)?;
-        let profile = browser.profiles.get(choice.profile)?;
-        let key = keys.get(&choice.browser)?;
-        let read = key.as_ref().map_err(|error| *error).and_then(|key| {
-            passwords::read(&profile.path, key).map_err(|error| match error {
-                Error::Key => "they could not be decrypted",
-                Error::Io(_) | Error::Sqlite(_) => "they could not be read",
-            })
-        });
-        let label = label(browser, choice.profile);
-        let read = read.map_err(|why| format!("{label}’s passwords were not imported: {why}"));
-        Some(((choice.browser, choice.profile), read))
-    });
-    found.collect()
-}
 
 /// Adds the passwords read to the profiles they went into, but those a profile already has for
 /// the same site and user name, the newer ones. Returns how many were read, and a line for each

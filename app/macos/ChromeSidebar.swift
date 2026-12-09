@@ -264,6 +264,7 @@ public func chromeEvent(
         case "permission": open.permissionPrompt.handle(name, detail)
         case "boost": open.boostEditor.handle(name, detail)
         case "import": open.importer.handle(name, detail)
+        case "toast": open.toasts.show(json: detail, over: roomFrame(open.column, open.layer))
         // The Command Bar opening a Little Arbalete window, which the window's model runs.
         case "little": littleCommandBar?.handle(name, detail)
         default: break

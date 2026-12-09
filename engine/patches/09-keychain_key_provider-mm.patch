@@ -1,0 +1,17 @@
+diff --git a/components/os_crypt/async/browser/keychain_key_provider.mm b/components/os_crypt/async/browser/keychain_key_provider.mm
+index 54dca77bf7..726257872d 100644
+--- a/components/os_crypt/async/browser/keychain_key_provider.mm
++++ b/components/os_crypt/async/browser/keychain_key_provider.mm
+@@ -44,8 +44,11 @@ base::expected<Encryptor::Key, KeyProvider::KeyError> GetKeyTask(
+   std::unique_ptr<crypto::apple::FakeKeychainV2> scoped_fake_keychain;
+   crypto::apple::KeychainV2* keychain_to_use = keychain_for_testing;
+   if (!keychain_to_use) {
++    // Arbalete: a run on a data folder of its own (`ARBALETE_DATA_DIR`), as tests and
++    // development runs are, never reads or makes the user's real key (Arbalete's decision 0020).
+     if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+-            os_crypt::switches::kUseMockKeychain)) {
++            os_crypt::switches::kUseMockKeychain) ||
++        getenv("ARBALETE_DATA_DIR")) {
+       scoped_fake_keychain =
+           std::make_unique<crypto::apple::FakeKeychainV2>("test-access-group");
+       keychain_to_use = scoped_fake_keychain.get();

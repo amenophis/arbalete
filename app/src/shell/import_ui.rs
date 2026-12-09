@@ -2,7 +2,7 @@
 
 use super::*;
 use arbalete_core::boosts::Boost;
-use arbalete_core::import::{arc_boosts, safe_storage};
+use arbalete_core::import::{arc_boosts, safe_storage, secrets};
 
 /// The import assistant's size, at most (app/macos/Import.swift).
 const IMPORT_SIZE: Size = Size {
@@ -134,9 +134,9 @@ pub(super) fn run_import(choices: Vec<Choice>) {
         let sources = import::read(&browsers, &choices);
         let found = import::importable_extensions(&browsers, &choices);
         let arc = arc_boosts(&browsers, &choices);
-        let keys = import_cookies::read_keys(&browsers, &choices);
-        let cookies = import_cookies::read(&browsers, &choices, &keys);
-        let passwords = import_passwords::read(&browsers, &choices, &keys);
+        let keys = secrets::read_keys(&browsers, &choices, import_cookies::browser_key);
+        let cookies = secrets::read_cookies(&browsers, &choices, &keys);
+        let passwords = secrets::read_passwords(&browsers, &choices, &keys);
         // The browsers' keys go: what they decrypted is all the import needs.
         drop(keys);
         let secrets = (cookies, passwords);

@@ -12,6 +12,7 @@ pub mod firestore;
 pub mod passwords;
 pub mod safari;
 pub mod safe_storage;
+pub mod secrets;
 
 use crate::history::Entry;
 use crate::sidebar::{ProfileId, Sidebar, SpaceId};

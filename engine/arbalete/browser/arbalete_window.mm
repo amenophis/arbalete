@@ -77,6 +77,16 @@
 #include "components/signin/public/base/signin_pref_names.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/browser_thread.h"
+#include "base/strings/string_util.h"
+#include "services/network/public/mojom/cookie_manager.mojom.h"
+#include "net/cookies/cookie_options.h"
+#include "net/cookies/canonical_cookie.h"
+#include "content/public/browser/storage_partition.h"
+#include "components/password_manager/core/browser/password_string.h"
+#include "components/password_manager/core/browser/password_store/stored_credential.h"
+#include "components/password_manager/core/browser/password_store/password_store_interface.h"
+#include "components/password_manager/core/browser/password_store/password_store_consumer.h"
+#include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/devtools_agent_host_client.h"
 #include "content/public/browser/download_item_utils.h"
@@ -1769,12 +1779,165 @@ void InstallExtension(int32_t window, const char* id) {
   }
 }
 
+base::Time SinceWindowsEpoch(const base::Value* micros) {
+  return base::Time::FromDeltaSinceWindowsEpoch(
+      base::Microseconds(static_cast<int64_t>(micros && micros->is_double() ? micros->GetDouble()
+                                              : micros && micros->is_int()  ? micros->GetInt()
+                                                                            : 0)));
+}
+
+void ImportCookies(int32_t window, const char* json) {
+  Window* open = Find(window);
+  std::optional<base::ListValue> list = base::JSONReader::ReadList(json, base::JSON_PARSE_RFC);
+  if (!open || !list) {
+    return;
+  }
+  std::vector<net::CanonicalCookie> cookies;
+  for (const base::Value& entry : *list) {
+    const base::DictValue* cookie = entry.GetIfDict();
+    const std::string* host = cookie ? cookie->FindString("host") : nullptr;
+    const std::string* name = cookie ? cookie->FindString("name") : nullptr;
+    const std::string* value = cookie ? cookie->FindString("value") : nullptr;
+    const std::string* path = cookie ? cookie->FindString("path") : nullptr;
+    if (!host || !name || !value || !path) {
+      continue;
+    }
+    bool secure = cookie->FindBool("secure").value_or(false);
+    base::Time last_access = SinceWindowsEpoch(cookie->Find("last_access"));
+    std::unique_ptr<net::CanonicalCookie> made = net::CanonicalCookie::FromStorage(
+        *name, *value, *host, *path, SinceWindowsEpoch(cookie->Find("creation")),
+        // A session cookie has none.
+        cookie->Find("expires") && !cookie->Find("expires")->is_none()
+            ? SinceWindowsEpoch(cookie->Find("expires"))
+            : base::Time(),
+        last_access, last_access, secure, cookie->FindBool("http_only").value_or(false),
+        static_cast<net::CookieSameSite>(cookie->FindInt("same_site").value_or(-1)),
+        static_cast<net::CookiePriority>(cookie->FindInt("priority").value_or(1)),
+        std::nullopt,
+        secure ? net::CookieSourceScheme::kSecure : net::CookieSourceScheme::kNonSecure,
+        url::PORT_UNSPECIFIED, net::CookieSourceType::kOther,
+        net::CanonicalCookieFromStorageCallSite::kCookieManager);
+    if (made) {
+      cookies.push_back(std::move(*made));
+    }
+  }
+  if (cookies.size() < list->size()) {
+    LOG(WARNING) << "cannot import " << list->size() - cookies.size() << " cookies";
+  }
+  network::mojom::CookieManager* manager = open->browser()
+                                               ->GetProfile()
+                                               ->GetDefaultStoragePartition()
+                                               ->GetCookieManagerForBrowserProcess();
+  // The profile's own come first: a sign-in there is the newer one.
+  manager->GetAllCookies(base::BindOnce(
+      [](base::WeakPtr<Profile> profile, std::vector<net::CanonicalCookie> imported,
+         const std::vector<net::CanonicalCookie>& had) {
+        if (!profile) {
+          return;
+        }
+        network::mojom::CookieManager* manager =
+            profile->GetDefaultStoragePartition()->GetCookieManagerForBrowserProcess();
+        std::set<std::tuple<std::string, std::string, std::string>> kept;
+        for (const net::CanonicalCookie& cookie : had) {
+          kept.emplace(cookie.Name(), cookie.Domain(), cookie.Path());
+        }
+        // The first browser's cookie too, when two browsers have one.
+        for (net::CanonicalCookie& cookie : imported) {
+          if (!kept.emplace(cookie.Name(), cookie.Domain(), cookie.Path()).second) {
+            continue;
+          }
+          GURL url(std::string(cookie.SecureAttribute() ? "https://" : "http://") +
+                   std::string(base::TrimString(cookie.Domain(), ".", base::TRIM_LEADING)) +
+                   cookie.Path());
+          manager->SetCanonicalCookie(std::move(cookie), url,
+                                      net::CookieOptions::MakeAllInclusive(), base::DoNothing());
+        }
+        manager->FlushCookieStore(base::DoNothing());
+      },
+      open->browser()->GetProfile()->GetWeakPtr(), std::move(cookies)));
+}
+
+// Adds an import's passwords once it has the store's, to leave out those it has.
+class PasswordImport : public password_manager::PasswordStoreConsumer {
+ public:
+  PasswordImport(scoped_refptr<password_manager::PasswordStoreInterface> store,
+                 std::vector<password_manager::StoredCredential> imported)
+      : store_(std::move(store)), imported_(std::move(imported)) {
+    store_->GetAutofillableLogins(weak_factory_.GetWeakPtr());
+  }
+
+ private:
+  void OnGetPasswordStoreResultsOrErrorFrom(
+      password_manager::PasswordStoreInterface*,
+      base::expected<std::vector<password_manager::StoredCredential>,
+                     password_manager::PasswordStoreBackendError> had) override {
+    // Unread, the store's could be replaced: none is added.
+    if (had.has_value()) {
+      // The first browser's password too, when two browsers have one.
+      std::set<std::pair<std::string, std::u16string>> kept;
+      for (const password_manager::StoredCredential& login : *had) {
+        kept.emplace(login.signon_realm, login.username_value);
+      }
+      std::vector<password_manager::StoredCredential> added;
+      for (password_manager::StoredCredential& login : imported_) {
+        if (kept.emplace(login.signon_realm, login.username_value).second) {
+          added.push_back(std::move(login));
+        }
+      }
+      store_->AddLogins(std::move(added));
+    } else {
+      LOG(WARNING) << "cannot import passwords: the store could not be read";
+    }
+    // Once the store has run what it was given; it outlives this.
+    base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE, this);
+  }
+
+  scoped_refptr<password_manager::PasswordStoreInterface> store_;
+  std::vector<password_manager::StoredCredential> imported_;
+  base::WeakPtrFactory<PasswordImport> weak_factory_{this};
+};
+
+void ImportPasswords(int32_t window, const char* json) {
+  Window* open = Find(window);
+  std::optional<base::ListValue> list = base::JSONReader::ReadList(json, base::JSON_PARSE_RFC);
+  scoped_refptr<password_manager::PasswordStoreInterface> store =
+      open ? ProfilePasswordStoreFactory::GetForProfile(open->browser()->GetProfile(),
+                                                        ServiceAccessType::EXPLICIT_ACCESS)
+           : nullptr;
+  if (!store || !list) {
+    return;
+  }
+  std::vector<password_manager::StoredCredential> imported;
+  for (const base::Value& entry : *list) {
+    const base::DictValue* login = entry.GetIfDict();
+    const std::string* url = login ? login->FindString("url") : nullptr;
+    const std::string* username = login ? login->FindString("username") : nullptr;
+    const std::string* password = login ? login->FindString("password") : nullptr;
+    GURL page = url ? GURL(*url) : GURL();
+    if (!page.is_valid() || !username || !password) {
+      continue;
+    }
+    password_manager::StoredCredential credential;
+    credential.scheme = password_manager::PasswordForm::Scheme::kHtml;
+    credential.url = page;
+    credential.signon_realm = page.DeprecatedGetOriginAsURL().spec();
+    credential.username_value = base::UTF8ToUTF16(*username);
+    credential.password_value = password_manager::PasswordString(base::UTF8ToUTF16(*password));
+    credential.date_created = base::Time::Now();
+    credential.date_password_modified = credential.date_created;
+    credential.type = password_manager::PasswordForm::Type::kImported;
+    imported.push_back(std::move(credential));
+  }
+  new PasswordImport(std::move(store), std::move(imported));
+}
+
 constexpr ArbaleteEngine kEngine = {
     &OpenPage,    &Post,     &RunExtensionAction, &ActivatePage, &ClosePage,
     &ArrangePages, &RestorePage, &GoPage,         &PageCanGo,    &ReloadPage,
     &StopPage,    &LoadPage, &FocusPage,          &MovePage,     &CancelDownload,
     &AnswerPermission, &ShowPanes, &OpenLittle, &OpenPeek, &ClosePeek,
-    &PeekPage, &SendDevTools, &MutePage, &ImportHistory, &HasExtension, &InstallExtension};
+    &PeekPage, &SendDevTools, &MutePage, &ImportHistory, &HasExtension, &InstallExtension,
+    &ImportCookies, &ImportPasswords};
 
 // Whether the app started, with the first window it drives.
 bool& Started() {
