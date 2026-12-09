@@ -787,3 +787,21 @@ Not ported yet: the code's editor, Monaco, which the Chromium app does not bundl
 and the library, which list the Boosts and turn them on and off, and so a Boost of the menus; Boosts in
 Peek's page and in Little Arbalete windows; importing Arc's Boosts; and the editor's place in a split,
 which is the whole room rather than the active pane.
+
+## 19. Easels and captures (step 4)
+
+Easels and page captures come as in the CEF build (decision 0009), with no new patch and no new call
+in the engine's interface: they are the app's, over the page's DevTools session of section 18. An Easel
+tab keeps its `arb://easel/N` address in the sidebar's model, while Chrome's tab, which needs one of its
+own, shows `about:blank`; the CEF build's board, the native view, covers the room while that tab is
+shown alone, and its title and address stay the Easel's. Boards are saved in the `Easels` folder of the
+data folder, as in the CEF build. The capture commands ask the shown page for its picture
+(`Page.captureScreenshot`, the whole page from `Page.getLayoutMetrics`) and, to pick a part of it, for
+its blocks, then show the CEF build's veil and bar over the room; a capture goes to an Easel already
+open, whose board adds it itself when the interface holds it, or to a new one, opened behind the
+page.
+
+Not ported yet: live captures, which follow the page; the Easel in Peek; the library and Save to
+Library; an Easel in a split, and capturing a page in one; showing a new Easel made from a
+capture, which the CEF build shows in Peek; and sweeping the boards of Easels no longer in any
+sidebar.
