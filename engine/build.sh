@@ -9,6 +9,10 @@
 # takes about two hours on an M5. OFFICIAL=1 makes a release build: the first takes two to three
 # hours, then a change to ./arbalete rebuilds in about a minute and a half, most of it linking.
 # Prints the path of the app built; the checkout stays patched, to build again with autoninja.
+#
+# The app is Arbalete's development bundle, "Arbalete Dev", as `mise run app` makes it on CEF: its
+# own identifier, icon and data folder, away from an installed Arbalete's. ARBALETE_BUNDLE_ID,
+# ARBALETE_BUNDLE_NAME and ARBALETE_ICON name a release's, as `mise run release` does.
 set -eu
 here=${0:A:h}
 work=${1:?usage: engine/build.sh <work dir> [output name]}
@@ -30,6 +34,10 @@ if [ -d "$src/.git" ]; then
   for patch in "$here"/patches/*.patch(N); do
     if git -C "$src" apply -R --check "$patch" 2> /dev/null; then git -C "$src" apply -R "$patch"; fi
   done
+  # A first build stopped before its checkout has no files to restore yet.
+  if git -C "$src" rev-parse -q --verify HEAD > /dev/null; then
+    git -C "$src" checkout -q -- chrome/app/theme/chromium
+  fi
   rm -rf "$src/arbalete"
 fi
 
@@ -60,6 +68,16 @@ rsync -r --checksum --delete "$here/arbalete/" "$src/arbalete/"
 # The app's AppleScript dictionary, in place of Chrome's (patches/10-chrome_BUILD-gn.patch).
 cp "$here/../app/resources/mac/Arbalete.sdef" "$src/arbalete/scripting.sdef"
 for patch in "$here"/patches/*.patch; do git -C "$src" apply "$patch"; done
+# Arbalete's name, identifier and icon in place of Chromium's. Its data folder follows its name
+# (patches/12-app-Info-plist.patch).
+name=${ARBALETE_BUNDLE_NAME:-Arbalete Dev}
+sed -i '' -e "s/^PRODUCT_FULLNAME=.*/PRODUCT_FULLNAME=$name/" \
+  -e "s/^PRODUCT_SHORTNAME=.*/PRODUCT_SHORTNAME=$name/" \
+  -e "s/^MAC_BUNDLE_ID=.*/MAC_BUNDLE_ID=${ARBALETE_BUNDLE_ID:-io.github.amenophis.arbalete.dev}/" \
+  "$src/chrome/app/theme/chromium/BRANDING"
+icon=${ARBALETE_ICON:-app/resources/mac/arbalete-dev.icns}
+[[ $icon = /* ]] || icon=$here/../$icon
+cp "$icon" "$src/chrome/app/theme/chromium/mac/app.icns"
 
 args=$(<"$here/args.gn")
 if [ -n "${OFFICIAL:-}" ]; then
@@ -73,4 +91,4 @@ if [ -n "${OFFICIAL:-}" ]; then
       --depot-tools src/third_party/depot_tools --check-v8-revision --quiet >&2)
 fi
 (cd "$src" && gn gen "$out" --args="$args" >&2 && autoninja -C "$out" chrome >&2)
-echo "$src/$out/Chromium.app"
+echo "$src/$out/$name.app"

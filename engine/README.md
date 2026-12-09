@@ -20,7 +20,11 @@ and this engine is built beside it.
   `chrome_content_browser_client.cc` show a link clicked with ⇧, and one from a pinned tab or a
   favorite to another site, in Peek (06, 07).
 - `args.gn`: the build settings, with the proprietary codecs.
-- `build.sh`: fetches the tag, applies the engine and builds `chrome`.
+- `build.sh`: fetches the tag, applies the engine and builds `chrome`, named Arbalete: a
+  development bundle, "Arbalete Dev" (`io.github.amenophis.arbalete.dev`), unless
+  `ARBALETE_BUNDLE_ID`, `ARBALETE_BUNDLE_NAME` and `ARBALETE_ICON` name a release's, as for
+  `mise run release`. Its Chromium profile is in a `Chromium` folder of the app's data folder,
+  and a development bundle never uses the real keychain.
 - `sign.sh`: signs the app built, as Arbalete's releases are signed today (decision 0006).
 
 ## The app as a library
@@ -48,7 +52,7 @@ clones its own.
 engine/build.sh ~/chromium
 ```
 
-It prints the app's path, `~/chromium/src/out/Arbalete/Chromium.app`, and leaves the checkout
+It prints the app's path, `~/chromium/src/out/Arbalete/Arbalete Dev.app`, and leaves the checkout
 patched: after a change in `arbalete/`, run it again, or copy the folder and run
 `autoninja -C out/Arbalete chrome` in `src`. `OFFICIAL=1` makes a release build: two to three hours
 the first time, then about a minute and a half after a change in `arbalete/`, most of it linking.
@@ -60,7 +64,7 @@ never asks for the keychain:
 
 ```bash
 ARBALETE_LIBRARY="$PWD/target/release/libarbalete.dylib" ARBALETE_DATA_DIR="$(mktemp -d)" \
-  ~/chromium/src/out/Arbalete/Chromium.app/Contents/MacOS/Chromium \
+  ~/chromium/src/out/Arbalete/Arbalete\ Dev.app/Contents/MacOS/Arbalete\ Dev \
   --use-mock-keychain --user-data-dir="$(mktemp -d)"
 ```
 
@@ -71,14 +75,14 @@ With `ARBALETE_DATA_DIR`, the app opens the Today tabs of the first Space of the
 The app's library goes in the framework before signing, as signing seals the framework:
 
 ```bash
-cp target/release/libarbalete.dylib "<app>/Contents/Frameworks/Chromium Framework.framework/Versions/Current/Libraries/"
+cp target/release/libarbalete.dylib "<app>/Contents/Frameworks/<name> Framework.framework/Versions/Current/Libraries/"
 engine/sign.sh "<app>" "Arbalete Release"
 ```
 
 ## Prebuilt
 
 The private `amenophis/cef-builds` builds the engine on the maintainer's Mac, with `OFFICIAL=1`, and releases
-`Chromium.app`, unsigned, in `amenophis/cef-codecs` as `chromium-<version>-engine.<tree>`: `<tree>` begins
+the app, unsigned, in `amenophis/cef-codecs` as `chromium-<version>-engine.<tree>`: `<tree>` begins
 `git rev-parse HEAD:engine`, the hash of the engine it was built from. Its `arbalete-engine` names the
 commit to build.
 
