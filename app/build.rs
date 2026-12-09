@@ -78,6 +78,10 @@ fn main() {
     // The classes only AppleScript names, which nothing links to (macos/Scripting.swift), are
     // kept too, in the app: the helpers have no interface.
     println!("cargo:rustc-link-arg-bin=arbalete=-ObjC");
+    // In the //chrome engine's library, only theirs: the others name the CEF build's functions.
+    if env::var_os("CARGO_FEATURE_CHROME").is_some() {
+        println!("cargo:rustc-link-arg=-Wl,-u,_arbalete_scripting");
+    }
     // The Swift runtime ships with macOS; the SDK holds what links to it.
     let sdk = Command::new("xcrun")
         .args(["--show-sdk-path"])

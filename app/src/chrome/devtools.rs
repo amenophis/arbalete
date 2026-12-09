@@ -45,7 +45,7 @@ pub fn ask(
     WAITING.with_borrow_mut(|waiting| waiting.insert(id, (page, Box::new(answer))));
 }
 
-/// Forgets the answers a page closing will not give.
+/// Forgets the answers a page closing, or its session going, will not give.
 pub fn page_closed(page: Page) {
     WAITING.with_borrow_mut(|waiting| waiting.retain(|_, (asked, _)| *asked != page));
 }
@@ -61,6 +61,7 @@ pub fn message(page: Page, message: &serde_json::Value) {
         // Chromium let the session go: the next one starts from nothing.
         // Chromium let the page's session go; a frame's going is not the page's.
         None if message["method"] == "Inspector.detached" && message["sessionId"].is_null() => {
+            page_closed(page);
             crate::boosts::page_ready(page);
             crate::media::page_ready(page);
         }

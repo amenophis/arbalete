@@ -825,22 +825,7 @@ pub extern "C" fn arbalete_execute_javascript(
     let Ok(tab) = serde_json::from_value(serde_json::json!(tab)) else {
         return false;
     };
-    crate::shell::execute_javascript(
-        tab,
-        &script,
-        Box::new(move |result| {
-            let (text, ok) = match result {
-                Ok(text) => (text, true),
-                Err(error) => (Some(error), false),
-            };
-            let text = text.and_then(|text| CString::new(text.replace('\0', "")).ok());
-            done(
-                context,
-                text.as_ref().map_or(std::ptr::null(), |text| text.as_ptr()),
-                ok,
-            );
-        }),
-    )
+    crate::shell::execute_javascript(tab, &script, crate::javascript::reply(done, context))
 }
 
 /// The file behind a url of the app's UI, like a tab's cached icon, for the interface to load;

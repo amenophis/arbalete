@@ -314,6 +314,14 @@ pub fn page_url(page: Page) -> Option<String> {
     })
 }
 
+/// The page of `tab`, while it has one loaded: not discarded.
+pub fn live_page(tab: NodeId) -> Option<Page> {
+    with(|app| {
+        let page = *app.pages.get(&tab)?;
+        (!app.discarded.contains(&page)).then_some(page)
+    })
+}
+
 /// The page `window` shows: its displayed Space's selected tab's, or a stray in front. Read
 /// without leaving the view the app was in.
 pub fn shown_page(window: Window) -> Option<Page> {
@@ -609,7 +617,8 @@ pub fn page_loading(page: Page, loading: bool) {
 /// Chrome or an extension unloaded the page, as decision 0004 unloads a tab: the sidebar shows
 /// its tab as not loaded.
 pub fn page_discarded(page: Page) {
-    // Its contents may be new ones, with a new DevTools session.
+    // Its contents may be new ones, with a new DevTools session: the old one answers no more.
+    crate::devtools::page_closed(page);
     crate::boosts::page_ready(page);
     crate::media::page_ready(page);
     engine::post(move || mute(page));
@@ -1056,6 +1065,7 @@ pub fn command(window: Window, command: Command) {
                 engine::install_extension(window, &extension.id);
             }
         }
+        Command::NewWindow => engine::open_window(window),
         Command::ShowOnboarding => crate::welcome::show(window),
         Command::OnboardingReady => crate::welcome::send(window),
         Command::AddWorkSpace => crate::welcome::add_work_space(window),

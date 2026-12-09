@@ -47,6 +47,7 @@ pub struct Engine {
     install_extension: unsafe extern "C" fn(window: i32, id: *const c_char),
     import_cookies: unsafe extern "C" fn(window: i32, json: *const c_char),
     import_passwords: unsafe extern "C" fn(window: i32, json: *const c_char),
+    open_window: unsafe extern "C" fn(window: i32),
 }
 
 static ENGINE: OnceLock<&'static Engine> = OnceLock::new();
@@ -195,6 +196,11 @@ pub fn import_passwords(window: Window, passwords: &[arbalete_core::import::pass
     if let Ok(json) = CString::new(serde_json::Value::from(list).to_string()) {
         unsafe { (engine().import_passwords)(window.0, json.as_ptr()) };
     }
+}
+
+/// Opens a new window of `window`'s profile, as Chrome's New Window does.
+pub fn open_window(window: Window) {
+    unsafe { (engine().open_window)(window.0) };
 }
 
 /// Whether the extension `id` is installed in `window`'s profile.

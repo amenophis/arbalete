@@ -56,6 +56,11 @@ import SwiftUI
 /// Each window's interface, by the window's session id.
 @MainActor private var chromeWindows: [Int32: ChromeWindow] = [:]
 
+/// Each window's model, for AppleScript (Scripting.swift).
+@MainActor var chromeModels: [UInt32: AppModel] {
+    Dictionary(uniqueKeysWithValues: chromeWindows.map { (UInt32(bitPattern: $0.key), $0.value.model) })
+}
+
 /// Whether the app runs on the //chrome engine, which has windows here, rather than CEF.
 @MainActor var onChromeEngine: Bool { !chromeWindows.isEmpty }
 
