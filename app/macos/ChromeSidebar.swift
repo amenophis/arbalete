@@ -18,6 +18,8 @@ import SwiftUI
     let boostEditor: BoostEditorModel
     /// The import assistant, over the room.
     let importer: ImportModel
+    /// The welcome flow, in a window of its own in front of this one.
+    let onboarding: OnboardingModel
     /// The board of the Easel tab shown, over the room, and the capture veil over the page.
     let easel: ChromeEaselRoom
     let capture: CaptureChrome
@@ -37,6 +39,7 @@ import SwiftUI
     let resizes: [NSObjectProtocol]
 
     func close() {
+        onboarding.show(false)
         if let host = model.host { overlays[ObjectIdentifier(host)] = nil }
         if let clicks { NSEvent.removeMonitor(clicks) }
         resizes.forEach(NotificationCenter.default.removeObserver)
@@ -52,6 +55,9 @@ import SwiftUI
 
 /// Each window's interface, by the window's session id.
 @MainActor private var chromeWindows: [Int32: ChromeWindow] = [:]
+
+/// Whether the app runs on the //chrome engine, which has windows here, rather than CEF.
+@MainActor var onChromeEngine: Bool { !chromeWindows.isEmpty }
 
 /// Fills `view`, the NSView Chromium keeps for the window `window`'s sidebar, which lives as long
 /// as the window. `send` runs the sidebar's commands.
@@ -126,7 +132,7 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
         }
         chromeWindows[window] = ChromeWindow(
             model: model, column: parent, commandBar: bar, permissionPrompt: permission,
-            boostEditor: boostEditor, importer: importer, easel: easel, capture: capture, toasts: toasts, peek: PeekChrome(in: host, model: model, pageUnder: true), scrim: Scrim(),
+            boostEditor: boostEditor, importer: importer, onboarding: OnboardingModel(app: model), easel: easel, capture: capture, toasts: toasts, peek: PeekChrome(in: host, model: model, pageUnder: true), scrim: Scrim(),
             surfaces: ["overlay": overlay, "permission": permissionSurface, "import": importSurface],
             layer: layer, clicks: clicks, resizes: resizes)
         // ⌥⌘N asks the app, which knows the search engine, for the Command Bar opening a Little
@@ -265,6 +271,14 @@ public func chromeEvent(
         case "boost": open.boostEditor.handle(name, detail)
         case "import": open.importer.handle(name, detail)
         case "toast": open.toasts.show(json: detail, over: roomFrame(open.column, open.layer))
+        // The welcome flow, in front of the window, which waits behind it.
+        case "onboarding" where name == "arbalete:show":
+            open.model.host?.orderOut(nil)
+            open.onboarding.show(true)
+        case "onboarding" where name == "arbalete:hide":
+            open.onboarding.show(false)
+            open.model.host?.makeKeyAndOrderFront(nil)
+        case "onboarding": open.onboarding.handle(name, detail)
         // The Command Bar opening a Little Arbalete window, which the window's model runs.
         case "little": littleCommandBar?.handle(name, detail)
         default: break

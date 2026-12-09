@@ -3,7 +3,7 @@
 //! Arc's Boosts come into the sidebar's model; their history, their cookies, their saved passwords
 //! and the extensions the user picks among those found into Chrome's.
 //!
-//! Not ported yet: the welcome flow.
+//! The welcome flow (welcome.rs) runs the same import.
 
 use crate::engine::{self, Window};
 use crate::ui;
@@ -26,6 +26,9 @@ thread_local! {
     /// The browsers found as the assistant opened, which an import reads.
     static SOURCES: RefCell<Vec<browsers::Browser>> = const { RefCell::new(Vec::new()) };
     static IMPORTING: Cell<bool> = const { Cell::new(false) };
+    /// Whether the import running is the welcome flow's, which tells what came, rather than the
+    /// assistant's.
+    static FOR_WELCOME: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The user's home, whose browsers are imported: `ARBALETE_HOME` overrides it, as in the CEF
@@ -55,9 +58,16 @@ pub fn show(window: Window) {
     if IMPORTING.get() {
         return;
     }
-    SOURCES.set(browsers::detect(&user_home()));
+    detect();
     if place(window) {
         send_sources(window);
+    }
+}
+
+/// Finds the browsers to import from anew, but while an import reads those found before.
+pub fn detect() {
+    if !IMPORTING.get() {
+        SOURCES.set(browsers::detect(&user_home()));
     }
 }
 
@@ -82,6 +92,12 @@ fn place(window: Window) -> bool {
 /// Sends the assistant the browsers to list and the profiles to merge them into: none on the
 /// first launch, whose sidebar the import replaces.
 pub fn send_sources(window: Window) {
+    ui::send_surface(window, "import", "arbalete:sources", &sources().to_string());
+}
+
+/// The browsers found and the profiles to merge them into, as the assistant and the welcome flow
+/// list them.
+pub fn sources() -> serde_json::Value {
     let profiles: Vec<_> = crate::tabs::with_sidebar(|sidebar| {
         let profiles = sidebar.profiles().iter();
         let profiles = profiles.map(|p| json!({ "id": p.id, "name": p.name }));
@@ -109,8 +125,7 @@ pub fn send_sources(window: Window) {
             })
             .collect()
     });
-    let detail = json!({ "browsers": browsers, "profiles": profiles });
-    ui::send_surface(window, "import", "arbalete:sources", &detail.to_string());
+    json!({ "browsers": browsers, "profiles": profiles })
 }
 
 /// The first launch's sidebar, which nothing has changed yet: an import replaces it.
@@ -143,6 +158,7 @@ pub fn run(window: Window, choices: Vec<Choice>) {
         return;
     }
     IMPORTING.set(true);
+    FOR_WELCOME.set(crate::welcome::shown());
     let browsers = SOURCES.take();
     std::thread::spawn(move || {
         // Data a reader cannot make sense of imports nothing, rather than leave the assistant
@@ -220,7 +236,11 @@ fn apply(window: Window, read: Read) {
         // Before the sidebar changes: no tab, open or archived, shows these numbers.
         let first_easel = crate::easels::new_number(sidebar).unwrap_or(1);
         let imported = import::apply(&mut new, sources, first_easel);
-        if let Some(space) = new.spaces().get(before).map(|space| space.id) {
+        let spaces: Vec<_> = new.spaces()[before..]
+            .iter()
+            .map(|space| space.id)
+            .collect();
+        if let Some(&space) = spaces.first() {
             let _ = new.display(space);
             if let Some(tab) = new.next_tab(space, true) {
                 let _ = new.select(space, tab);
@@ -230,9 +250,9 @@ fn apply(window: Window, read: Read) {
         if !new.spaces().is_empty() {
             *sidebar = new;
         }
-        imported
+        (imported, spaces)
     });
-    let Some(imported) = imported else {
+    let Some((imported, spaces)) = imported else {
         return;
     };
     for error in &imported.errors {
@@ -281,10 +301,22 @@ fn apply(window: Window, read: Read) {
     if !all_passwords.is_empty() {
         engine::import_passwords(window, &all_passwords);
     }
-    tell(window, all_cookies.len(), all_passwords.len(), &errors);
-    // The assistant goes on with the extensions found, to add or not.
     let offered = offered_extensions(window, &imported.targets, &found);
-    if still_open && !offered.is_empty() && place(window) {
+    let for_welcome = FOR_WELCOME.take();
+    if for_welcome {
+        // The welcome flow tells it all in its own steps, the extensions among them.
+        let pages = imported
+            .histories
+            .iter()
+            .map(|(_, entries)| entries.len())
+            .sum();
+        let secrets = (all_cookies.len(), all_passwords.len());
+        crate::welcome::imported(&spaces, pages, &offered, secrets, &errors);
+    } else {
+        tell(window, all_cookies.len(), all_passwords.len(), &errors);
+    }
+    // The assistant goes on with the extensions found, to add or not.
+    if still_open && !for_welcome && !offered.is_empty() && place(window) {
         let detail = json!({ "extensions": offered });
         ui::send_surface(window, "import", "arbalete:extensions", &detail.to_string());
     }
