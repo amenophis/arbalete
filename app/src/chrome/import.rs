@@ -1,19 +1,19 @@
 //! The import assistant on //chrome (decision 0020, section 22): the CEF build's
 //! (app/src/shell/import_ui.rs), over the window's room. Other browsers' Spaces, tabs, Easels and
-//! Arc's Boosts come into the sidebar's model, their history into Chrome's.
+//! Arc's Boosts come into the sidebar's model, their history into Chrome's, and the extensions
+//! the user picks among those found into Chrome's.
 //!
-//! Not ported yet: the extensions an import finds, the cookies and the passwords, and the welcome
-//! flow.
+//! Not ported yet: the cookies and the passwords, and the welcome flow.
 
 use crate::engine::{self, Window};
 use crate::ui;
 use arbalete_core::boosts::Boost;
 use arbalete_core::favicon;
 use arbalete_core::import::{self, Choice, arc_boosts, arc_easels, browsers, browsers::Family};
-use arbalete_core::sidebar::Sidebar;
+use arbalete_core::sidebar::{ProfileId, Sidebar};
 use serde_json::json;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 /// The assistant's size, at most, as the CEF build's (app/macos/Import.swift).
@@ -42,8 +42,15 @@ pub fn show(window: Window) {
         return;
     }
     SOURCES.set(browsers::detect(&user_home()));
+    if place(window) {
+        send_sources(window);
+    }
+}
+
+/// Places the assistant in the middle of the window's room; false when the window is gone.
+fn place(window: Window) -> bool {
     let Some(room) = ui::size(window) else {
-        return;
+        return false;
     };
     let (left, top) = (room.left, room.top);
     let (room_width, room_height) = (room.width - left, room.height - top);
@@ -55,7 +62,7 @@ pub fn show(window: Window) {
         height,
     ];
     ui::place(window, "import", Some(frame));
-    send_sources(window);
+    true
 }
 
 /// Sends the assistant the browsers to list and the profiles to merge them into: none on the
@@ -129,10 +136,11 @@ pub fn run(window: Window, choices: Vec<Choice>) {
         // waiting forever.
         let read = std::panic::catch_unwind(|| {
             let sources = import::read(&browsers, &choices);
-            (sources, read_arc_boosts(&browsers, &choices))
+            let found = import::importable_extensions(&browsers, &choices);
+            (sources, read_arc_boosts(&browsers, &choices), found)
         });
-        let (sources, boosts) = read.unwrap_or_default();
-        engine::post(move || apply(window, sources, boosts));
+        let (sources, boosts, found) = read.unwrap_or_default();
+        engine::post(move || apply(window, sources, boosts, &found));
     });
 }
 
@@ -154,15 +162,21 @@ fn read_arc_boosts(browsers: &[browsers::Browser], choices: &[Choice]) -> ArcBoo
 
 /// Adds the browser profiles read to the window's sidebar as it is now, and shows the first
 /// Space imported with its first tab, as the CEF build does; their history goes to Chrome's.
-fn apply(window: Window, sources: Vec<import::Source>, mut boosts: ArcBoosts) {
+fn apply(
+    window: Window,
+    sources: Vec<import::Source>,
+    mut boosts: ArcBoosts,
+    found: &import::Found,
+) {
     IMPORTING.set(false);
     for window in crate::tabs::windows() {
         ui::place(window, "import", None);
     }
-    // The window closed meanwhile: another takes the import, as one Chrome profile holds all.
+    // The window closed meanwhile: another takes the import, as one Chrome profile holds all,
+    // without the extensions' step, as its assistant never opened.
     let windows = crate::tabs::windows();
-    let Some(window) = (windows.contains(&window).then_some(window)).or(windows.first().copied())
-    else {
+    let still_open = windows.contains(&window);
+    let Some(window) = still_open.then_some(window).or(windows.first().copied()) else {
         return;
     };
     let imported = crate::tabs::import(window, |sidebar| {
@@ -216,6 +230,12 @@ fn apply(window: Window, sources: Vec<import::Source>, mut boosts: ArcBoosts) {
             crate::boosts::import(*profile, list);
         }
     }
+    // The assistant goes on with the extensions found, to add or not.
+    let offered = offered_extensions(window, &imported.targets, found);
+    if still_open && !offered.is_empty() && place(window) {
+        let detail = json!({ "extensions": offered });
+        ui::send_surface(window, "import", "arbalete:extensions", &detail.to_string());
+    }
     // One Chrome profile holds the history of every profile of the sidebar on this engine. A
     // large one takes long to list: on a thread of its own, as the engine parses it.
     let histories = imported.histories;
@@ -225,4 +245,30 @@ fn apply(window: Window, sources: Vec<import::Source>, mut boosts: ArcBoosts) {
             engine::post(move || engine::import_history(window, &json));
         }
     });
+}
+
+/// The extensions to offer once an import is done: those found in each browser profile imported,
+/// once each, but not yet in Chrome's profile, which holds every profile of the sidebar's, with
+/// the icon in the other browser's folder.
+fn offered_extensions(
+    window: Window,
+    targets: &[(Choice, ProfileId)],
+    found: &import::Found,
+) -> Vec<serde_json::Value> {
+    let mut seen = HashSet::new();
+    let mut offered = Vec::new();
+    for (choice, profile) in targets {
+        let list = found.get(&(choice.browser, choice.profile)).into_iter();
+        for extension in list.flatten() {
+            if !engine::has_extension(window, &extension.id) && seen.insert(&extension.id) {
+                offered.push(json!({
+                    "profile": profile,
+                    "id": extension.id,
+                    "name": extension.name,
+                    "icon": extension.icon,
+                }));
+            }
+        }
+    }
+    offered
 }

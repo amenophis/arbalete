@@ -92,6 +92,11 @@ typedef struct {
   // list of {"url", "title", "visits", "last"}, the last visit in milliseconds since the Unix
   // epoch.
   void (*import_history)(int32_t window, const char* json);
+  // Whether the extension `id` is installed in the window's profile, enabled or not.
+  bool (*has_extension)(int32_t window, const char* id);
+  // Installs the extension `id` from the Chrome Web Store into the window's profile, without
+  // Chrome's prompt or bubble: an import found it and the user picked it (decision 0008).
+  void (*install_extension)(int32_t window, const char* id);
 } ArbaleteEngine;
 
 // What Chromium calls in the app.

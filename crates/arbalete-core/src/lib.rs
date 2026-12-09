@@ -4,6 +4,7 @@
 
 pub mod boosts;
 pub mod easel;
+pub mod extensions;
 pub mod favicon;
 pub mod github;
 pub mod history;

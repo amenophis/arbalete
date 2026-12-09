@@ -35,6 +35,7 @@
 #include "components/history/core/browser/history_service.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/extensions/extension_action_runner.h"
+#include "chrome/browser/extensions/webstore_install_with_prompt.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/extensions/extension_view_host.h"
 #include "chrome/browser/extensions/extension_view_host_factory.h"
@@ -494,9 +495,10 @@ class Downloads : public content::DownloadManager::Observer,
   void OnDownloadCreated(content::DownloadManager*,
                          download::DownloadItem* item) override {
     // Chrome's history loads past downloads as done ones: the app keeps its own list. Transient
-    // ones are Chrome's own, not the user's. Save Page As's are listed, as the user's.
-    if (item->GetState() != download::DownloadItem::IN_PROGRESS ||
-        item->IsTransient()) {
+    // ones are Chrome's own, not the user's, as are an extension's package Chrome installs from
+    // the Web Store. Save Page As's are listed, as the user's.
+    if (item->GetState() != download::DownloadItem::IN_PROGRESS || item->IsTransient() ||
+        item->GetDownloadSource() == download::DownloadSource::EXTENSION_INSTALLER) {
       return;
     }
     static uint32_t next = 0;
@@ -1725,12 +1727,54 @@ void ImportHistory(int32_t window, const char* json) {
           open->browser()->GetProfile()->GetWeakPtr()));
 }
 
+bool HasExtension(int32_t window, const char* id) {
+  Window* open = Find(window);
+  return open && extensions::ExtensionRegistry::Get(open->browser()->GetProfile())
+                     ->GetInstalledExtension(id);
+}
+
+// Chrome's Web Store install without its prompt, as the user already picked the extension:
+// it still checks the store's signature, its blocklist and the manifest the store gives.
+class SilentWebstoreInstall : public extensions::WebstoreInstallWithPrompt {
+ public:
+  SilentWebstoreInstall(const std::string& id, Profile* profile)
+      : WebstoreInstallWithPrompt(id,
+                                  profile,
+                                  gfx::NativeWindow(),
+                                  base::BindOnce(&SilentWebstoreInstall::Done, id)) {
+    set_show_post_install_ui(false);
+  }
+
+ private:
+  ~SilentWebstoreInstall() override = default;
+
+  std::unique_ptr<extensions::InstallPromptData> CreateInstallPrompt() const override {
+    return nullptr;
+  }
+
+  static void Done(const std::string& id,
+                   bool success,
+                   const std::string& error,
+                   extensions::webstore_install::Result result) {
+    if (!success) {
+      LOG(WARNING) << "cannot install the extension " << id << ": " << error;
+    }
+  }
+};
+
+void InstallExtension(int32_t window, const char* id) {
+  if (Window* open = Find(window)) {
+    base::MakeRefCounted<SilentWebstoreInstall>(id, open->browser()->GetProfile())
+        ->BeginInstall();
+  }
+}
+
 constexpr ArbaleteEngine kEngine = {
     &OpenPage,    &Post,     &RunExtensionAction, &ActivatePage, &ClosePage,
     &ArrangePages, &RestorePage, &GoPage,         &PageCanGo,    &ReloadPage,
     &StopPage,    &LoadPage, &FocusPage,          &MovePage,     &CancelDownload,
     &AnswerPermission, &ShowPanes, &OpenLittle, &OpenPeek, &ClosePeek,
-    &PeekPage, &SendDevTools, &MutePage, &ImportHistory};
+    &PeekPage, &SendDevTools, &MutePage, &ImportHistory, &HasExtension, &InstallExtension};
 
 // Whether the app started, with the first window it drives.
 bool& Started() {

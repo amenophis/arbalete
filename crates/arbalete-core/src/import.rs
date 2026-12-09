@@ -90,6 +90,22 @@ pub struct Imported {
     pub easels: Vec<(u64, arc_easels::ArcEasel)>,
 }
 
+/// The Chrome Web Store extensions of each chosen profile of a Chromium browser, Arc included,
+/// by its browser's and its own index (decision 0008).
+pub type Found = HashMap<(usize, usize), Vec<crate::extensions::Installed>>;
+
+pub fn importable_extensions(browsers: &[Browser], choices: &[Choice]) -> Found {
+    let found = choices.iter().filter_map(|choice| {
+        let browser = browsers.get(choice.browser)?;
+        let profile = browser.profiles.get(choice.profile)?;
+        matches!(browser.family, Family::Chromium | Family::Arc).then(|| {
+            let list = crate::extensions::importable(&profile.path);
+            ((choice.browser, choice.profile), list)
+        })
+    });
+    found.collect()
+}
+
 /// Reads each chosen browser profile. Choices that name no known browser profile are skipped.
 pub fn read(browsers: &[Browser], choices: &[Choice]) -> Vec<Source> {
     let read = |choice: &Choice| {
