@@ -16,6 +16,10 @@ import SwiftUI
     let permissionPrompt: PermissionPrompt
     /// The Boost editor's panel, over the shown page.
     let boostEditor: BoostEditorModel
+    /// The board of the Easel tab shown, over the room, and the capture veil over the page.
+    let easel: ChromeEaselRoom
+    let capture: CaptureChrome
+    let toasts: Toasts
     /// Peek's card, bar and controls around the engine's page, and the room faded behind it.
     let peek: PeekChrome
     let scrim: Scrim
@@ -36,6 +40,9 @@ import SwiftUI
         resizes.forEach(NotificationCenter.default.removeObserver)
         surfaces.values.forEach { $0.close() }
         boostEditor.close()
+        easel.close()
+        capture.close()
+        toasts.close()
         peek.close()
         layer.removeFromSuperview()
     }
@@ -83,13 +90,16 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
         // The page's room, right of the sidebar, which the panel keeps to.
         let placeBoostEditor = { [weak parent, weak layer, weak boostEditor] in
             guard let parent, let layer, let boostEditor else { return }
-            let left = parent.isHidden ? 0 : parent.frame.width
-            let frame = ["x": left, "y": 0, "width": layer.bounds.width - left, "height": layer.bounds.height]
+            let room = roomFrame(parent, layer)
+            let frame = ["x": room.minX, "y": 0, "width": room.width, "height": room.height]
             if let detail = try? JSONSerialization.data(withJSONObject: frame) {
                 boostEditor.handle("arbalete:boost-frame", detail)
             }
         }
         placeBoostEditor()
+        let easel = ChromeEaselRoom(model: model)
+        let toasts = Toasts(in: host, model: model)
+        let capture = CaptureChrome(in: host, model: model, toasts: toasts)
         let clicks = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) {
             [weak host, weak overlay, weak bar] event in
             if let host, let overlay, let bar { closeCommandBar(bar, overlay, host, event) }
@@ -100,17 +110,18 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
             (NSView.frameDidChangeNotification, parent),
         ].map { name, object in
             NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) {
-                [weak bar, weak permission] _ in
+                [weak bar, weak permission, weak parent, weak layer, weak easel] _ in
                 MainActor.assumeIsolated {
                     bar?.placeAgain()
                     permission?.placeAgain()
                     placeBoostEditor()
+                    if let parent, let layer { easel?.place(roomFrame(parent, layer)) }
                 }
             }
         }
         chromeWindows[window] = ChromeWindow(
             model: model, column: parent, commandBar: bar, permissionPrompt: permission,
-            boostEditor: boostEditor, peek: PeekChrome(in: host, model: model, pageUnder: true), scrim: Scrim(),
+            boostEditor: boostEditor, easel: easel, capture: capture, toasts: toasts, peek: PeekChrome(in: host, model: model, pageUnder: true), scrim: Scrim(),
             surfaces: ["overlay": overlay, "permission": permissionSurface],
             layer: layer, clicks: clicks, resizes: resizes)
         // ⌥⌘N asks the app, which knows the search engine, for the Command Bar opening a Little
@@ -119,6 +130,26 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
         model.run("ready")
     }
 }
+
+/// The room right of the window's sidebar, in its points from its top left corner.
+@MainActor private func roomFrame(_ column: NSView, _ layer: NSView) -> NSRect {
+    let left = column.isHidden ? 0 : column.frame.width
+    return NSRect(x: left, y: 0, width: max(0, layer.bounds.width - left), height: layer.bounds.height)
+}
+
+/// Shows `board` over the room of the window `window`, or none.
+@MainActor func chromeShowBoard(_ window: Int32, _ board: EaselView?) {
+    guard let open = chromeWindows[window] else { return }
+    open.easel.show(board, in: open.layer, frame: roomFrame(open.column, open.layer))
+}
+
+/// The model of the window `window`, or else of any window, which runs a board's commands.
+@MainActor func chromeModel(_ window: Int32) -> AppModel? {
+    (chromeWindows[window] ?? chromeWindows.values.first)?.model
+}
+
+/// The capture veil of the window `window`.
+@MainActor func chromeCapture(_ window: Int32) -> CaptureChrome? { chromeWindows[window]?.capture }
 
 /// Fades the room behind Peek's card, but the card, where the engine shows Peek's page.
 @MainActor final class Scrim: NSView {

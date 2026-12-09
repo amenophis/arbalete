@@ -21,6 +21,7 @@ use crate::menu::{self, Action};
 use crate::overlay::{self, Overlay};
 use crate::sidebar_state::{Tree, favicon_url};
 use crate::ui;
+use arbalete_core::easel;
 use arbalete_core::favicon;
 use arbalete_core::sidebar::{Error, NodeId, NodeKind, ProfileId, Sidebar, SpaceId, Tab, View};
 use arbalete_core::store;
@@ -117,6 +118,13 @@ fn changed() {
             send_state();
             save_later();
             crate::boosts::check_editor();
+            let easels = with(|app| {
+                let tabs = app.sidebar.tabs();
+                tabs.filter(|(_, tab)| easel::number(&tab.url).is_some())
+                    .map(|(id, _)| id)
+                    .collect()
+            });
+            crate::easels::prune(&easels);
         });
     }
 }
@@ -490,7 +498,11 @@ pub fn page_activated(window: Window, page: Page) {
 
 pub fn title_changed(page: Page, title: String) {
     update(|app| {
-        if let Some(tab) = app.tab_mut(page) {
+        // An Easel's blank page names nothing.
+        if let Some(tab) = app
+            .tab_mut(page)
+            .filter(|tab| easel::number(&tab.url).is_none())
+        {
             tab.title = title;
         }
     });
@@ -499,7 +511,10 @@ pub fn title_changed(page: Page, title: String) {
 pub fn url_changed(page: Page, url: String) {
     update(|app| {
         if let Some(tab) = app.tab_mut(page) {
-            tab.url = url;
+            // An Easel's board shows over a blank page, which leaves it as it loads another.
+            if !(is_blank(&url) && easel::number(&tab.url).is_some()) {
+                tab.url = url;
+            }
         } else if app.strays.contains_key(&page) {
             app.view_page(page);
             let Some(address) = app.strays.get_mut(&page) else {
@@ -909,6 +924,45 @@ pub fn command(window: Window, command: Command) {
         Command::NewLittle(Some(url)) => crate::little::open_link(&url),
         Command::OpenInLittle(url) => crate::little::open(window, &url),
         Command::SearchLittle(text) => crate::little::search(window, "little", &text),
+        Command::NewEasel => {
+            let tab = update(|app| {
+                let number = crate::easels::new_number(&app.sidebar)?;
+                app.open(&easel::url(number));
+                let tab = app.sidebar.displayed().selected?;
+                app.sidebar.tab_mut(tab)?.title = crate::easels::UNTITLED.into();
+                Some(tab)
+            });
+            if let Some(tab) = tab {
+                ui::send(window, "arbalete:rename", &json!(tab).to_string());
+            }
+        }
+        Command::SaveEasel(number, board) => crate::easels::save(number, &board),
+        Command::AddEaselImage(number, file, name) => {
+            crate::easels::add_image(number, &file, &name);
+        }
+        Command::AddCaptureToEasel(file, width, height, number, page) => {
+            add_capture_to_easel(&file, (width, height), number, page);
+        }
+        Command::Capture | Command::CaptureArea | Command::CaptureFull => {
+            let mode = match command {
+                Command::Capture => crate::easels::Mode::Portrait,
+                Command::CaptureArea => crate::easels::Mode::Area,
+                _ => crate::easels::Mode::Full,
+            };
+            // Not in a split yet: the veil would stretch one pane's picture over the room.
+            let alone = |app: &App, page| {
+                let tab = app.tabs.get(&page);
+                tab.is_some_and(|&tab| app.sidebar.row_of(tab) == tab)
+            };
+            if let Some(page) = with(|app| app.shown().filter(|&page| alone(app, page))) {
+                crate::easels::capture(window, page, mode);
+            }
+        }
+        Command::ScrollCapture(dx, dy, x, y) => {
+            if let Some(page) = with(App::shown) {
+                crate::easels::scroll(window, page, [dx, dy, x, y]);
+            }
+        }
         Command::NewBoost
         | Command::EditBoost(_)
         | Command::ChangeBoost(..)
@@ -918,6 +972,42 @@ pub fn command(window: Window, command: Command) {
         | Command::DeleteBoost(_) => crate::boosts::command(window, command),
         // The rest is not ported to //chrome yet.
         _ => {}
+    }
+}
+
+/// Adds a capture of the shown page, at `file`, `size` points, to the Easel `number`, or to a new
+/// one in the displayed Space's "Today", behind the page. Its board, if shown, adds it itself.
+fn add_capture_to_easel(
+    file: &std::path::Path,
+    size: (f64, f64),
+    number: Option<u64>,
+    page: Option<easel::PageView>,
+) {
+    let source = with(|app| {
+        let tab = app.sidebar.displayed().selected?;
+        let profile = app.sidebar.profile_of(tab)?;
+        let NodeKind::Tab(tab) = &app.sidebar.node(tab)?.kind else {
+            return None;
+        };
+        let favicon = tab.favicon.as_deref().zip(profile_dir(profile));
+        Some(crate::easels::Source {
+            title: tab.label().to_string(),
+            url: tab.url.clone(),
+            favicon: favicon.map(|(source, dir)| crate::easels::favicon_file(&dir, source)),
+        })
+    });
+    let Some(source) = source else { return };
+    let number = number.or_else(|| {
+        update(|app| {
+            let number = crate::easels::new_number(&app.sidebar)?;
+            let space = app.sidebar.displayed().id;
+            let tab = app.sidebar.open_tab(space, &easel::url(number)).ok()?;
+            app.sidebar.tab_mut(tab)?.title = crate::easels::UNTITLED.into();
+            Some(number)
+        })
+    });
+    if let Some(number) = number {
+        crate::easels::add_capture(number, file, size, &source, page);
     }
 }
 
@@ -1201,6 +1291,16 @@ fn is_blank(url: &str) -> bool {
         || url.starts_with("chrome://new-tab-page")
 }
 
+/// The address Chrome's tab loads for a tab of the model at `url`: an Easel's board shows over a
+/// blank page.
+fn engine_url(url: &str) -> &str {
+    if easel::number(url).is_some() {
+        "about:blank"
+    } else {
+        url
+    }
+}
+
 /// Opens a page at the end of `window`'s tabs, for `what`.
 fn open(window: Window, what: Opening, url: &str) -> Option<Page> {
     OPENING.set(Some(what));
@@ -1254,7 +1354,7 @@ fn sync() {
             .collect()
     });
     for (tab, url, title) in missing {
-        if let Some(page) = restore(first, tab, &url, &title) {
+        if let Some(page) = restore(first, tab, engine_url(&url), &title) {
             with_mut(|app| app.discarded.insert(page));
         }
     }
@@ -1333,7 +1433,7 @@ fn show(window: Window, take: bool) -> Option<Page> {
         }
         // Another window shows it.
         Some((_, Some(_), _)) => None,
-        Some((tab, None, url)) => open(window, Opening::Tab(tab), &url),
+        Some((tab, None, url)) => open(window, Opening::Tab(tab), engine_url(&url)),
         None => with(|app| {
             let here = |page: &&Page| app.located.get(page) == Some(&window);
             (app.front.iter().find(here).copied()).or_else(|| app.strays.keys().find(here).copied())
@@ -1348,6 +1448,15 @@ fn show(window: Window, take: bool) -> Option<Page> {
         engine::activate_page(page);
     }
     engine::show_panes(window, &pages, &parts, stacked);
+    // An Easel's board shows over its blank page, alone rather than in a split.
+    let board = with(|app| {
+        let tab = *app.tabs.get(&shown?)?;
+        let NodeKind::Tab(node) = &app.sidebar.node(tab)?.kind else {
+            return None;
+        };
+        Some((tab, easel::number(&node.url)?))
+    });
+    crate::easels::show(window, board.filter(|_| pages.is_empty()));
     shown
 }
 
@@ -1377,7 +1486,7 @@ fn split_pages(window: Window, page: Page, take: bool) -> Option<(Vec<Page>, Vec
                 pane
             }
             Some(_) => return None,
-            None => open(window, Opening::Tab(tab), &url)?,
+            None => open(window, Opening::Tab(tab), engine_url(&url))?,
         };
         pages.push(pane);
     }
