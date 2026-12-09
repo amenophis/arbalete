@@ -943,3 +943,20 @@ state and its host window. They act through the same commands.
 
 A script sending Apple events to the app needs the user's Automation consent, once per app, as for
 any app.
+
+## 27. DevTools (step 4)
+
+Chrome's own `DevToolsWindow` docks into the page's place, which the engine lays out (section
+15). Chrome's menu, its keys and the page's "Inspect" open it.
+
+- **In a split**, the docked DevTools show in the active pane, as Chrome lays out only that
+  pane's container. Another pane shows its page alone, and its DevTools come back when it is
+  active again.
+- **Undocked**, the DevTools are Chrome's own window.
+- **The Command Bar's "Developer Tools" and the Boost editor's button** show them or close them,
+  as Chrome's menu does, through a new engine call, `toggle_devtools`.
+  They act on the window's active tab: while Peek shows, the page under it, as Peek's page is no
+  tab (section 17).
+- **Not ported:** the developer bar, which opens one panel or inspects an element
+  (`Command::DevToolsPanel`), and the CEF build's page menu, which inspects a point
+  (`Command::DevTools` with one). Neither shows on this engine yet; Chrome's page menu inspects.
