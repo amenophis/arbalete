@@ -42,6 +42,7 @@ pub struct Engine {
     peek_page: unsafe extern "C" fn(window: i32, action: i32),
     send_devtools: unsafe extern "C" fn(page: i32, message: *const c_char),
     mute_page: unsafe extern "C" fn(page: i32, muted: bool),
+    import_history: unsafe extern "C" fn(window: i32, json: *const c_char),
 }
 
 static ENGINE: OnceLock<&'static Engine> = OnceLock::new();
@@ -141,6 +142,28 @@ pub fn open_little(window: Window, url: &str) {
 pub fn open_peek(window: Window, url: &str) {
     if let Ok(url) = CString::new(url) {
         unsafe { (engine().open_peek)(window.0, url.as_ptr()) };
+    }
+}
+
+/// Pages imported from another browser, as `import_history` takes them.
+pub fn history_json(entries: &[arbalete_core::history::Entry]) -> String {
+    let list: Vec<_> = entries
+        .iter()
+        .map(|entry| {
+            serde_json::json!({
+                "url": entry.url, "title": entry.title, "visits": entry.visit_count,
+                "last": entry.last_visit,
+            })
+        })
+        .collect();
+    serde_json::Value::from(list).to_string()
+}
+
+/// Adds pages imported from another browser (`history_json`) to the history of `window`'s
+/// profile.
+pub fn import_history(window: Window, json: &str) {
+    if let Ok(json) = CString::new(json) {
+        unsafe { (engine().import_history)(window.0, json.as_ptr()) };
     }
 }
 

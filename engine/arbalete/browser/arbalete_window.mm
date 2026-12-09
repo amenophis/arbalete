@@ -19,6 +19,7 @@
 #include "base/environment.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
+#include "base/json/json_reader.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
@@ -29,7 +30,9 @@
 #include "base/strings/string_view_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/task/thread_pool.h"
 #include "base/time/time.h"
+#include "components/history/core/browser/history_service.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/extensions/extension_action_runner.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
@@ -48,6 +51,7 @@
 #include "chrome/browser/ui/extensions/extension_popup_types.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/ui/tabs/tab_muted_utils.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
@@ -71,6 +75,7 @@
 #include "components/sessions/core/serialized_user_agent_override.h"
 #include "components/signin/public/base/signin_pref_names.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/browser_thread.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/devtools_agent_host_client.h"
 #include "content/public/browser/download_item_utils.h"
@@ -1422,7 +1427,8 @@ int32_t OpenPage(int32_t window, const char* url) {
 }
 
 void Post(void (*task)(void*), void* context, int64_t delay_ms) {
-  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+  // From any thread: an import reads on a thread of its own.
+  content::GetUIThreadTaskRunner({})->PostDelayedTask(
       FROM_HERE,
       base::BindOnce([](void (*task)(void*), void* context) { task(context); },
                      task, context),
@@ -1670,12 +1676,61 @@ void MutePage(int32_t page, bool muted) {
   }
 }
 
+// The pages of an import's JSON list, on a worker thread: a large history takes long to parse.
+history::URLRows HistoryRows(const std::string& json) {
+  history::URLRows rows;
+  std::optional<base::ListValue> list =
+      base::JSONReader::ReadList(json, base::JSON_PARSE_RFC);
+  if (!list) {
+    return rows;
+  }
+  for (const base::Value& entry : *list) {
+    const base::DictValue* page = entry.GetIfDict();
+    const std::string* url = page ? page->FindString("url") : nullptr;
+    if (!url || !GURL(*url).is_valid()) {
+      continue;
+    }
+    history::URLRow row{GURL(*url)};
+    if (const std::string* title = page->FindString("title")) {
+      row.set_title(base::UTF8ToUTF16(*title));
+    }
+    row.set_visit_count(page->FindInt("visits").value_or(1));
+    row.set_last_visit(base::Time::FromMillisecondsSinceUnixEpoch(
+        static_cast<int64_t>(page->FindDouble("last").value_or(0))));
+    rows.push_back(std::move(row));
+  }
+  return rows;
+}
+
+void ImportHistory(int32_t window, const char* json) {
+  Window* open = Find(window);
+  if (!open) {
+    return;
+  }
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::TaskPriority::USER_VISIBLE},
+      base::BindOnce(&HistoryRows, std::string(json)),
+      base::BindOnce(
+          [](base::WeakPtr<Profile> profile, history::URLRows rows) {
+            history::HistoryService* service =
+                profile ? HistoryServiceFactory::GetForProfile(
+                              profile.get(), ServiceAccessType::EXPLICIT_ACCESS)
+                        : nullptr;
+            if (service && !rows.empty()) {
+              // An import's visits, as Chrome's own importers add them, all under Firefox's
+              // source.
+              service->AddPagesWithDetails(rows, history::SOURCE_FIREFOX_IMPORTED);
+            }
+          },
+          open->browser()->GetProfile()->GetWeakPtr()));
+}
+
 constexpr ArbaleteEngine kEngine = {
     &OpenPage,    &Post,     &RunExtensionAction, &ActivatePage, &ClosePage,
     &ArrangePages, &RestorePage, &GoPage,         &PageCanGo,    &ReloadPage,
     &StopPage,    &LoadPage, &FocusPage,          &MovePage,     &CancelDownload,
     &AnswerPermission, &ShowPanes, &OpenLittle, &OpenPeek, &ClosePeek,
-    &PeekPage, &SendDevTools, &MutePage};
+    &PeekPage, &SendDevTools, &MutePage, &ImportHistory};
 
 // Whether the app started, with the first window it drives.
 bool& Started() {

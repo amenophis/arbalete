@@ -24,7 +24,8 @@ typedef struct {
   // Opens `url` in a new background tab at the end of the window's tabs: its page, or 0 for a
   // window that is gone.
   int32_t (*open_page)(int32_t window, const char* url);
-  // Runs `task(context)` in `delay_ms` milliseconds, 0 for once the current work is done.
+  // Runs `task(context)` on the main thread in `delay_ms` milliseconds, 0 for once the current
+  // work is done. Called from any thread.
   void (*post)(void (*task)(void* context), void* context, int64_t delay_ms);
   // Runs the extension's action on the window's active tab, as Chrome's toolbar button does. Its
   // popup hangs beside the sidebar, `y` points from its top.
@@ -87,6 +88,10 @@ typedef struct {
   // Mutes the page, or gives it its sound back, as Chrome's tab speaker does: it stays so as it
   // navigates. A tab whose contents Chrome replaces, as it discards one, is unmuted.
   void (*mute_page)(int32_t page, bool muted);
+  // Adds pages imported from another browser to the history of the window's profile: `json`, a
+  // list of {"url", "title", "visits", "last"}, the last visit in milliseconds since the Unix
+  // epoch.
+  void (*import_history)(int32_t window, const char* json);
 } ArbaleteEngine;
 
 // What Chromium calls in the app.

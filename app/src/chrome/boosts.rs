@@ -426,6 +426,13 @@ fn close_editor() {
     ui::send_surface(editor.window, "boost", "arbalete:boost-editor", "null");
 }
 
+/// Adds Boosts imported from Arc to a profile's.
+pub fn import(profile: ProfileId, imported: Vec<Boost>) {
+    if !imported.is_empty() {
+        apply_boosts(profile, "", false, |boosts| boosts.import(imported));
+    }
+}
+
 /// Closes the editor once its window shows a page of another site, or its window went; after
 /// each change to the windows.
 pub fn check_editor() {
