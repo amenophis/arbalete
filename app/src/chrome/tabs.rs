@@ -202,14 +202,23 @@ pub fn window_opened(window: Window, sidebar: *mut c_void) {
     if first {
         // ⌥⌘N opens Little Arbalete from any app, as the settings in the data directory say:
         // not without one, as in a scratch copy.
-        let settings =
-            data_dir().map(|dir| crate::settings::load(&dir.join(crate::settings::FILE_NAME)));
-        ui::little_hotkey(settings.is_some_and(|settings| settings.little_hotkey));
+        ui::little_hotkey(data_dir().is_some() && settings().little_hotkey);
         ui::watch_links();
     } else {
         show_overlay(window, false);
     }
     changed();
+}
+
+/// The settings in the data directory, as the CEF build saves them, read once: this engine does
+/// not change them yet.
+pub fn settings() -> crate::settings::Settings {
+    thread_local! {
+        static SETTINGS: crate::settings::Settings = data_dir().map_or_else(Default::default, |dir| {
+            crate::settings::load(&dir.join(crate::settings::FILE_NAME))
+        });
+    }
+    SETTINGS.with(Clone::clone)
 }
 
 /// The saved session, or a new one; a file that cannot be read is set aside, so that the next

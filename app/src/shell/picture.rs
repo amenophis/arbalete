@@ -141,23 +141,7 @@ fn picture_id() -> i64 {
 /// app takes it back, would otherwise have its window close with the page still keeping it.
 /// Taking a video back tries again until the page no longer keeps it. Each step tells how it
 /// went (picture_message).
-const PICTURE_STEPS: &str = r#"self.__arbalete_picture_step ??= (() => {
-    let last = Promise.resolve();
-    // A step Chromium never answers lets the next ones go after a while.
-    const late = () => new Promise((done) => setTimeout(() => done("timed out"), 3000));
-    return (step) => (last = last
-        .then(() => Promise.race([step(), late()]))
-        .catch((error) => `failed: ${error}`));
-})();
-self.__arbalete_picture_back ??= async () => {
-    if (!document.pictureInPictureElement) return "back: none floating";
-    for (let tries = 0; document.pictureInPictureElement && tries < 4; tries++) {
-        await document.exitPictureInPicture().catch(() => {});
-        if (document.pictureInPictureElement) await new Promise((done) => setTimeout(done, 250));
-    }
-    return document.pictureInPictureElement ? "back: still floating" : "back: taken back";
-};
-"#;
+const PICTURE_STEPS: &str = include_str!("picture-steps.js");
 
 /// During a call (`call`), runs the handler the page gives its Media Session's
 /// `enterpictureinpicture` action (kept by media.rs), which Google Meet answers with its Picture
@@ -165,40 +149,7 @@ self.__arbalete_picture_back ??= async () => {
 /// window on its video playing with sound. Not when the page shows a window already, and the
 /// window it opens closes as the page shows again. Chromium only opens either for a user's
 /// gesture: the request stands for the user's, who left the tab. After PICTURE_STEPS.
-const ENTER_PICTURE: &str = r#"__arbalete_picture_step(async () => {
-    const call = CALL;
-    const pictures = self.documentPictureInPicture;
-    if (document.pictureInPictureElement || pictures?.window) return "float: floating already";
-    const enter = navigator.mediaSession?.__arbaleteActions?.enterpictureinpicture;
-    if (call && enter && pictures) {
-        enter({ action: "enterpictureinpicture" });
-        const shown = () => {
-            if (document.hidden) return;
-            document.removeEventListener("visibilitychange", shown);
-            pictures.window?.close();
-        };
-        document.addEventListener("visibilitychange", shown);
-        return "float: call window asked";
-    }
-    if (!document.pictureInPictureEnabled) return "float: not enabled";
-    const video = [...document.querySelectorAll("video")].find((video) =>
-        !video.paused && !video.ended && !video.muted && video.volume > 0
-            && video.readyState > 2 && !video.disablePictureInPicture);
-    if (!video) {
-        const videos = [...document.querySelectorAll("video")].map((video) =>
-            `paused ${video.paused}, ended ${video.ended}, muted ${video.muted}, volume ${video.volume}, `
-                + `ready ${video.readyState}, disabled ${video.disablePictureInPicture}`);
-        return `float: no video playing with sound (page ${document.visibilityState}; ${videos.join("; ")})`;
-    }
-    await video.requestPictureInPicture();
-    const shown = () => {
-        if (document.hidden) return;
-        document.removeEventListener("visibilitychange", shown);
-        if (document.pictureInPictureElement === video) __arbalete_picture_step(__arbalete_picture_back);
-    };
-    document.addEventListener("visibilitychange", shown);
-    return `float: floating (page ${document.visibilityState})`;
-})"#;
+const ENTER_PICTURE: &str = include_str!("enter-picture.js");
 
 /// Takes back the videos the window's pages show in Chromium's floating video window, as the
 /// window comes back in sight: the user came back to them. Tabs left keep theirs, which come

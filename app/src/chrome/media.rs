@@ -231,6 +231,9 @@ fn shown_again() {
             if hidden != live.hidden {
                 live.hidden = hidden;
                 live.played = live.content();
+                if hidden {
+                    crate::picture::page_hidden(*page);
+                }
             }
         }
     });
@@ -238,6 +241,11 @@ fn shown_again() {
 
 pub fn page_closed(page: Page) {
     PAGES.with_borrow_mut(|pages| pages.remove(&page));
+}
+
+/// Whether no window shows a page.
+pub fn hidden(page: Page) -> bool {
+    PAGES.with_borrow(|pages| pages.get(&page).is_some_and(|live| live.hidden))
 }
 
 /// Whether a page plays sound: its tab's row shows the speaker.

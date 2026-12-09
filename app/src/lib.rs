@@ -35,6 +35,8 @@ mod overlay;
 mod peek;
 #[path = "chrome/permission_prompt.rs"]
 mod permission_prompt;
+#[path = "chrome/picture.rs"]
+mod picture;
 // What sites ask for, of which Chrome's prompt asks for all but the screen, which its picker does.
 #[allow(dead_code)]
 mod permissions;
