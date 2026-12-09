@@ -57,6 +57,8 @@ fi
 
 # By content, and dated now: ninja rebuilds whatever differs, even a file edited in src since.
 rsync -r --checksum --delete "$here/arbalete/" "$src/arbalete/"
+# The app's AppleScript dictionary, in place of Chrome's (patches/10-chrome_BUILD-gn.patch).
+cp "$here/../app/resources/mac/Arbalete.sdef" "$src/arbalete/scripting.sdef"
 for patch in "$here"/patches/*.patch; do git -C "$src" apply "$patch"; done
 
 args=$(<"$here/args.gn")

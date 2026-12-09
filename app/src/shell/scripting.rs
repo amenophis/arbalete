@@ -3,8 +3,8 @@
 
 use super::*;
 
-/// What takes a script's result: its value as text, none for `undefined`, or why it failed.
-pub type ScriptDone = Box<dyn FnOnce(Result<Option<String>, String>)>;
+pub use crate::javascript::ScriptDone;
+use crate::javascript::script_result;
 
 thread_local! {
     /// The scripts sent and not answered yet, by the id of their DevTools message, with the
@@ -36,27 +36,6 @@ pub fn execute_javascript(tab: NodeId, script: &str, done: ScriptDone) -> bool {
     true
 }
 
-/// A script's result, from the answer to its Runtime.evaluate: a string as itself, another value
-/// in JSON.
-fn script_result(answer: &serde_json::Value) -> Result<Option<String>, String> {
-    if let Some(error) = answer["error"]["message"].as_str() {
-        return Err(error.to_string());
-    }
-    let result = &answer["result"];
-    if let Some(exception) = result.get("exceptionDetails") {
-        let text = exception["exception"]["description"]
-            .as_str()
-            .or(exception["text"].as_str())
-            .unwrap_or("The script failed.");
-        return Err(text.to_string());
-    }
-    Ok(match &result["result"]["value"] {
-        serde_json::Value::Null if result["result"]["subtype"] != "null" => None,
-        serde_json::Value::String(text) => Some(text.clone()),
-        value => Some(value.to_string()),
-    })
-}
-
 /// Gives the script `id` its result once its page answers.
 fn script_message(id: i32, message: &[u8]) -> bool {
     let Ok(answer) = serde_json::from_slice::<serde_json::Value>(message) else {
@@ -71,44 +50,4 @@ fn script_message(id: i32, message: &[u8]) -> bool {
         done(script_result(&answer));
     }
     false
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn gives_a_string_as_itself_and_other_values_in_json() {
-        let answer = |value| json!({ "result": { "result": value } });
-        assert_eq!(
-            script_result(&answer(json!({ "type": "string", "value": "Hi" }))),
-            Ok(Some("Hi".into()))
-        );
-        assert_eq!(
-            script_result(&answer(json!({ "type": "number", "value": 2 }))),
-            Ok(Some("2".into()))
-        );
-        assert_eq!(
-            script_result(&answer(
-                json!({ "type": "object", "subtype": "null", "value": null })
-            )),
-            Ok(Some("null".into()))
-        );
-        assert_eq!(
-            script_result(&answer(json!({ "type": "undefined" }))),
-            Ok(None)
-        );
-    }
-
-    #[test]
-    fn tells_why_a_script_failed() {
-        let answer = json!({ "result": {
-            "result": { "type": "object" },
-            "exceptionDetails": { "text": "Uncaught", "exception": { "description": "ReferenceError: x is not defined" } },
-        } });
-        assert_eq!(
-            script_result(&answer),
-            Err("ReferenceError: x is not defined".into())
-        );
-    }
 }

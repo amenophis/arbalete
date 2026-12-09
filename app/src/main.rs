@@ -9,6 +9,7 @@ mod engine;
 mod extensions;
 #[cfg(target_os = "macos")]
 mod files;
+mod javascript;
 #[cfg(target_os = "macos")]
 mod keychain;
 #[cfg(target_os = "macos")]

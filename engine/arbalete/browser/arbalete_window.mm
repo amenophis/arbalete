@@ -1737,6 +1737,12 @@ void ImportHistory(int32_t window, const char* json) {
           open->browser()->GetProfile()->GetWeakPtr()));
 }
 
+void OpenWindow(int32_t window) {
+  if (Window* open = Find(window)) {
+    chrome::NewWindow(open->browser());
+  }
+}
+
 bool HasExtension(int32_t window, const char* id) {
   Window* open = Find(window);
   return open && extensions::ExtensionRegistry::Get(open->browser()->GetProfile())
@@ -1937,7 +1943,7 @@ constexpr ArbaleteEngine kEngine = {
     &StopPage,    &LoadPage, &FocusPage,          &MovePage,     &CancelDownload,
     &AnswerPermission, &ShowPanes, &OpenLittle, &OpenPeek, &ClosePeek,
     &PeekPage, &SendDevTools, &MutePage, &ImportHistory, &HasExtension, &InstallExtension,
-    &ImportCookies, &ImportPasswords};
+    &ImportCookies, &ImportPasswords, &OpenWindow};
 
 // Whether the app started, with the first window it drives.
 bool& Started() {

@@ -21,6 +21,7 @@ mod easels;
 #[path = "engine_chrome/mod.rs"]
 mod engine;
 mod files;
+mod javascript;
 // The sidebar's menus, of which this engine runs the items its commands do.
 #[path = "chrome/import.rs"]
 mod import;
@@ -45,6 +46,8 @@ mod picture;
 mod permissions;
 mod popup_menu;
 // The settings, which only the commands name so far.
+#[path = "chrome/scripting.rs"]
+mod scripting;
 #[allow(dead_code)]
 mod settings;
 mod sidebar_state;

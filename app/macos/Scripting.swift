@@ -5,6 +5,10 @@
 
 import AppKit
 
+/// What the //chrome engine's library keeps (build.rs), with the rest of this file: the classes
+/// only the bundle's dictionary names, which nothing links to.
+@_cdecl("arbalete_scripting") public func scripting() {}
+
 /// Why a script's command failed, for AppleScript's error.
 private let commandFailed = -10000
 
@@ -18,6 +22,12 @@ private func code(_ text: StaticString) -> FourCharCode {
     text.withUTF8Buffer { $0.reduce(0) { $0 << 8 | FourCharCode($1) } }
 }
 
+/// The main windows' interfaces, by the window's id, on either engine: CEF's windows and
+/// //chrome's (ChromeSidebar.swift). Each one's model has its window, as its host.
+@MainActor private var scripted: [UInt32: AppModel] {
+    onChromeEngine ? chromeModels : nativeWindows.mapValues(\.model)
+}
+
 /// The tabs of a Space's page, in sidebar order.
 private func tabs(of page: SpacePage) -> [Tab] {
     (page.favorites + page.pinned + page.today).flatMap(\.tabs)
@@ -27,13 +37,13 @@ extension NSApplication {
     /// The main windows, front to back.
     @objc var scriptWindows: [ScriptWindow] {
         let ids = Dictionary(
-            nativeWindows.compactMap { id, native in native.window.map { (ObjectIdentifier($0), id) } },
+            scripted.compactMap { id, model in model.host.map { (ObjectIdentifier($0), id) } },
             uniquingKeysWith: { first, _ in first })
         return orderedWindows.compactMap { ids[ObjectIdentifier($0)] }.map(ScriptWindow.init)
     }
 
     @objc func valueInScriptWindows(withUniqueID id: NSNumber) -> ScriptWindow? {
-        nativeWindows[id.uint32Value] == nil ? nil : ScriptWindow(id: id.uint32Value)
+        scripted[id.uint32Value] == nil ? nil : ScriptWindow(id: id.uint32Value)
     }
 }
 
@@ -45,13 +55,12 @@ final class ScriptWindow: NSObject {
         self.id = id
     }
 
-    var native: NativeWindow? { nativeWindows[id] }
-    var model: AppModel? { native?.model }
+    var model: AppModel? { scripted[id] }
 
     @objc var uniqueID: Int { Int(id) }
-    @objc var name: String { model?.activeTab?.label ?? native?.window?.title ?? "" }
+    @objc var name: String { model?.activeTab?.label ?? model?.host?.title ?? "" }
     @objc var index: Int { (NSApp.scriptWindows.firstIndex { $0.id == id } ?? -1) + 1 }
-    @objc var visible: Bool { native?.window?.isVisible ?? false }
+    @objc var visible: Bool { model?.host?.isVisible ?? false }
     @objc var incognito: Bool { model?.state?.incognito ?? false }
 
     @objc var activeTab: ScriptTab? {
@@ -86,13 +95,13 @@ final class ScriptWindow: NSObject {
     }
 
     @objc func scriptClose(_ command: NSScriptCommand) -> Any? {
-        native?.window?.performClose(nil)
+        model?.host?.performClose(nil)
         return nil
     }
 
     /// Brings the window in front of the others, as what a script shows in it.
     func bringForward() {
-        native?.window?.makeKeyAndOrderFront(nil)
+        model?.host?.makeKeyAndOrderFront(nil)
     }
 }
 
@@ -106,7 +115,7 @@ final class ScriptSpace: NSObject {
         self.window = window
     }
 
-    private var model: AppModel? { nativeWindows[window]?.model }
+    private var model: AppModel? { scripted[window] }
 
     @objc var uniqueID: Int { id }
     @objc var title: String { model?.state?.spaces.first { $0.id == id }?.title ?? "" }
@@ -148,7 +157,7 @@ final class ScriptTab: NSObject {
         self.space = space
     }
 
-    private var model: AppModel? { nativeWindows[window]?.model }
+    private var model: AppModel? { scripted[window] }
 
     private var tab: Tab? {
         model?.state?.pages.lazy.flatMap(tabs).first { $0.id == self.id }

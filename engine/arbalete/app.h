@@ -106,6 +106,8 @@ typedef struct {
   // has for the same site and user name: `json`, a list of {"url", "username", "password"}.
   // Secret: never logged.
   void (*import_passwords)(int32_t window, const char* json);
+  // Opens a new window of the window's profile, as Chrome's New Window does.
+  void (*open_window)(int32_t window);
 } ArbaleteEngine;
 
 // What Chromium calls in the app.
