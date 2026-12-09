@@ -850,8 +850,7 @@ a thread of the app's and parsed on one of Chrome's, as the CEF build merges it 
 own. The engine's `post` now
 takes work from any thread onto the main one, which the import's thread needs. No new patch.
 
-Not ported yet: the cookies and the saved passwords, and the welcome flow, which imports at the
-first launch.
+Not ported yet: the welcome flow, which imports at the first launch.
 
 ## 23. The extensions an import finds (step 4)
 
@@ -869,3 +868,33 @@ from the CEF build's code into the core, which both builds share.
 
 The package Chrome downloads for each is not the user's download: the downloads list leaves it out,
 as it does Chrome's own.
+
+## 24. The cookies and saved passwords an import brings (step 4)
+
+As in the CEF build (decisions 0012 and 0015), the assistant offers the cookies and the saved
+passwords of the Chromium browsers ticked. Each browser's key is read once, in the user's
+keychain, on the import's thread, where macOS asks the user. The core reads and decrypts the
+cookies and passwords, then drops the key. The reading and its error lines move into the core
+(`import::secrets`), and the keychain read into `app/src/keychain.rs`, which both builds share.
+
+They go into Chrome's own stores, in the window's profile, which holds every profile of the
+sidebar on this engine, through two new engine calls:
+
+- `import_cookies`: `CanonicalCookie::FromStorage`, then the profile's cookie manager.
+- `import_passwords`: the profile's password store.
+
+Each takes every browser's at once, and leaves out what the profile already has, the newer
+sign-in: a cookie with the same name, domain and path, or a password for the same site and user
+name. When two browsers have one, the first browser's goes in. Chrome's own `AddLogin` keeps
+neither rule: it adds a second password for the same site and user name from another page, and
+replaces one saved from the same form. When the store cannot be read, no password is added. The values exist only in memory, and in the JSON handed to the engine, which logs
+nothing of it. A toast tells how many were imported, or which browser's were not and why.
+
+Chrome keeps its own key in the keychain item its branding names. A patch,
+`08-keychain_password_mac-mm.patch`, gives Arbalete's: "Arbalete Safe Storage", the item the CEF
+build already keeps its key in. A second patch, `09-keychain_key_provider-mm.patch`, keeps the
+CEF build's rule (`mock_keychain` in `mac.rs`): a run on a data folder of its own
+(`ARBALETE_DATA_DIR`), as tests and development runs are, keeps Chrome's key in memory, as
+`--use-mock-keychain` does, and never reads or makes the user's real one, which a stray new item
+would replace. A test's fake browsers give their key in `ARBALETE_TEST_SAFE_STORAGE`, read only
+when `ARBALETE_HOME` points the import at a fake home: tests never read the keychain.
