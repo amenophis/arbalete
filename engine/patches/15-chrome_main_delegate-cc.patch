@@ -1,0 +1,17 @@
+diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
+index ca52815ca2..d5bb33c48f 100644
+--- a/chrome/app/chrome_main_delegate.cc
++++ b/chrome/app/chrome_main_delegate.cc
+@@ -1270,6 +1270,12 @@ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
+ 
+ #if !defined(BUILDING_CHROME_RENDERER)
+   const bool is_browser = !command_line.HasSwitch(switches::kProcessType);
++  // Arbalete runs its own welcome and default browser flow: skip Chromium's.
++  if (is_browser) {
++    base::CommandLine::ForCurrentProcess()->AppendSwitch(switches::kNoFirstRun);
++    base::CommandLine::ForCurrentProcess()->AppendSwitch(
++        switches::kNoDefaultBrowserCheck);
++  }
+ #if BUILDFLAG(IS_WIN)
+   if (is_browser) {
+     CHECK(!command_line.HasSwitch(switches::kChildModuleVersion));
