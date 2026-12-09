@@ -820,3 +820,19 @@ new contents of a tab Chrome discards. No new patch.
 Not ported yet: a call's player, its microphone, camera and leave buttons, which wait for the engine
 to tell which pages use the camera or the microphone; and waking a page Chrome froze, which the CEF
 build does as its player plays it.
+
+## 21. Picture in Picture (step 4)
+
+Picture in Picture is Chrome's own: the floating video window and the Document Picture-in-Picture
+window open as in Chrome, outside the windows the app drives, which are Chrome's normal ones, and
+their back to tab button activates the tab, which the sidebar follows. As in the CEF build
+(decision 0014), a tab left while its video plays with sound goes on in the floating window, with
+the CEF build's script, now a file both builds include, run through the page's DevTools session as
+the page is hidden; the window closes as the tab shows again. The settings turn it off, for all sites
+or some. No new patch and no new call: the CEF build's own windows for Document Picture-in-Picture,
+its watch of the back to tab button and its closing of the window with its page are Chrome's here.
+
+Not ported yet: a call's window, Google Meet's, as its tab is left, which waits for the engine to
+tell which pages hold a call, and which Chrome's own automatic Picture in Picture may open already
+for a site that offers it, after asking the user: not tested, as it needs a call; floating the videos of a window that goes out of sight; and the site
+controls' switch, which the settings file holds until they are ported.
