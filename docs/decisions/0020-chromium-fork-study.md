@@ -978,3 +978,16 @@ menu. The CEF build's `alloy-webui.patch` and its printing through a PDF have no
 - **Not decided:** `chrome://settings` still shows "You and Google". The table above lists the
   options, which wait for a product decision. Arbalete's own settings, history, Library and
   toolbar, which the Command Bar opens in the CEF build, are not ported yet.
+
+## 29. The user agent (step 4)
+
+The CEF build sends Chrome's user agent, which sites such as WhatsApp Web check, with
+"Arbalete" among the client hints' brands (`user-agent-brand.patch`). Chromium's user agent is
+already Chrome's. A one-line patch, `11-user_agent_utils-cc.patch`, makes "Arbalete" the
+browser's brand in Chromium's brand list, which a Chromium-branded build leaves empty, as Brave
+does. Every path takes it from there: the `Sec-CH-UA` headers of navigations and of a page's
+requests, and `navigator.userAgentData`. The list shuffles it with Chromium's brand and the GREASE
+one. Its version is Chromium's, as for Chromium's own brand, rather than the app's.
+
+The product's name, identifier, icon and data folder (the `BRANDING` file) wait for a decision
+on how this engine's app replaces the CEF build's.
