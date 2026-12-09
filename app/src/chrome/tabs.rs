@@ -1069,6 +1069,23 @@ pub fn command(window: Window, command: Command) {
         // From the Command Bar or the Boost editor: the developer bar, which opens a panel or
         // inspects a point, is not ported.
         Command::DevTools(None) => engine::toggle_devtools(window),
+        // Chromium's pages, as in the CEF build, from the Command Bar.
+        Command::ManageExtensions => {
+            self::command(window, Command::Open("chrome://extensions".into()))
+        }
+        Command::ShowStore => self::command(
+            window,
+            Command::Open("https://chromewebstore.google.com/category/extensions".into()),
+        ),
+        // Not of a new tab, an Easel's board, or a page's source already.
+        Command::ViewSource => {
+            let url = shown_page(window).and_then(page_url).filter(|url| {
+                !is_blank(url) && easel::number(url).is_none() && !url.starts_with("view-source:")
+            });
+            if let Some(url) = url {
+                self::command(window, Command::Open(format!("view-source:{url}")));
+            }
+        }
         Command::ShowOnboarding => crate::welcome::show(window),
         Command::OnboardingReady => crate::welcome::send(window),
         Command::AddWorkSpace => crate::welcome::add_work_space(window),
