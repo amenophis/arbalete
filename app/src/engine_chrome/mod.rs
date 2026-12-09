@@ -48,6 +48,7 @@ pub struct Engine {
     import_cookies: unsafe extern "C" fn(window: i32, json: *const c_char),
     import_passwords: unsafe extern "C" fn(window: i32, json: *const c_char),
     open_window: unsafe extern "C" fn(window: i32),
+    toggle_devtools: unsafe extern "C" fn(window: i32),
 }
 
 static ENGINE: OnceLock<&'static Engine> = OnceLock::new();
@@ -201,6 +202,12 @@ pub fn import_passwords(window: Window, passwords: &[arbalete_core::import::pass
 /// Opens a new window of `window`'s profile, as Chrome's New Window does.
 pub fn open_window(window: Window) {
     unsafe { (engine().open_window)(window.0) };
+}
+
+/// Shows the developer tools of the page `window` shows, docked, or closes them, as Chrome's menu
+/// does.
+pub fn toggle_devtools(window: Window) {
+    unsafe { (engine().toggle_devtools)(window.0) };
 }
 
 /// Whether the extension `id` is installed in `window`'s profile.

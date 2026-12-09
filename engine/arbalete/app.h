@@ -108,6 +108,8 @@ typedef struct {
   void (*import_passwords)(int32_t window, const char* json);
   // Opens a new window of the window's profile, as Chrome's New Window does.
   void (*open_window)(int32_t window);
+  // Shows the developer tools of the page the window shows, or closes them, as Chrome's menu does.
+  void (*toggle_devtools)(int32_t window);
 } ArbaleteEngine;
 
 // What Chromium calls in the app.

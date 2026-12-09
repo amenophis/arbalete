@@ -1066,6 +1066,9 @@ pub fn command(window: Window, command: Command) {
             }
         }
         Command::NewWindow => engine::open_window(window),
+        // From the Command Bar or the Boost editor: the developer bar, which opens a panel or
+        // inspects a point, is not ported.
+        Command::DevTools(None) => engine::toggle_devtools(window),
         Command::ShowOnboarding => crate::welcome::show(window),
         Command::OnboardingReady => crate::welcome::send(window),
         Command::AddWorkSpace => crate::welcome::add_work_space(window),
