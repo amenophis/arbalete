@@ -960,3 +960,21 @@ Chrome's own `DevToolsWindow` docks into the page's place, which the engine lays
 - **Not ported:** the developer bar, which opens one panel or inspects an element
   (`Command::DevToolsPanel`), and the CEF build's page menu, which inspects a point
   (`Command::DevTools` with one). Neither shows on this engine yet; Chrome's page menu inspects.
+
+## 28. Chromium pages and print preview (step 4)
+
+Decision 0019's pages need no patch on //chrome. Chrome's WebUI pages, `chrome://extensions`,
+`chrome://history`, `chrome://settings` and `chrome://downloads` among them, open in tabs of the
+sidebar as any page. Chrome's print preview, `chrome://print`, shows over the window from Chrome's
+menu. The CEF build's `alloy-webui.patch` and its printing through a PDF have no counterpart.
+
+- **The Command Bar's "Manage Extensions", "Add Extensions" and "View Page Source"** open the
+  same pages as in the CEF build, in a tab: `chrome://extensions`, the Chrome Web Store, and the
+  shown page's source, but not a new tab's, an Easel's or a source's. Before, they did nothing on
+  this engine. A page's source keeps its `view-source:` address in the sidebar, as Chrome's
+  address bar shows it, so it reopens as a source. The store first shows Google's consent page, as for any first visit to a Google
+  site. Its installs go through Chrome's own flow, with none of the CEF build's work around the
+  windows Chromium opened by itself.
+- **Not decided:** `chrome://settings` still shows "You and Google". The table above lists the
+  options, which wait for a product decision. Arbalete's own settings, history, Library and
+  toolbar, which the Command Bar opens in the CEF build, are not ported yet.
