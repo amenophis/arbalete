@@ -5,6 +5,7 @@
 use crate::command::Command;
 use crate::engine::{self, Window};
 use crate::sidebar_state::{UI_ORIGIN, favicon_file};
+use arbalete_core::sidebar::NodeId;
 use std::ffi::{CStr, CString, c_char, c_void};
 
 unsafe extern "C" {
@@ -48,6 +49,18 @@ unsafe extern "C" {
     fn arbalete_ui_chrome_watch_links(open: extern "C" fn(url: *const c_char) -> bool);
     fn arbalete_ui_little_hotkey(on: bool) -> bool;
     fn arbalete_ui_chrome_peek(window: i32, shown: bool, x: f64, y: f64, width: f64, height: f64);
+    fn arbalete_ui_chrome_easel(window: i32, tab: i64, easel: *const c_char);
+    fn arbalete_ui_chrome_easel_closed(tab: i64);
+    fn arbalete_ui_chrome_captured(
+        window: i32,
+        base64: *const c_char,
+        mode: u32,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        blocks: *const c_char,
+    );
     fn arbalete_ui_chrome_peek_bar(
         window: i32,
         url: *const c_char,
@@ -68,6 +81,51 @@ pub fn peek(window: Window, card: Option<[f64; 4]>) {
 pub fn peek_bar(window: Window, url: &str, [back, forward, loading]: [bool; 3]) {
     let Ok(url) = CString::new(url) else { return };
     unsafe { arbalete_ui_chrome_peek_bar(window.id(), url.as_ptr(), back, forward, loading) };
+}
+
+/// A tab's number, as the interface knows it.
+fn tab_number(tab: NodeId) -> i64 {
+    serde_json::to_value(tab)
+        .ok()
+        .and_then(|number| number.as_i64())
+        .unwrap_or(-1)
+}
+
+/// Shows the board of the Easel tab `tab` over the window's room, made from `board` (JSON,
+/// EaselShown) the first time, or else the board the interface holds; or none.
+pub fn easel(window: Window, tab: Option<NodeId>, board: Option<&serde_json::Value>) {
+    let board = board.map_or_else(|| "null".to_string(), ToString::to_string);
+    let Ok(board) = CString::new(board) else {
+        return;
+    };
+    let tab = tab.map_or(0, tab_number);
+    unsafe { arbalete_ui_chrome_easel(window.id(), tab, board.as_ptr()) };
+}
+
+/// Takes away the board of the tab `tab`, which closed or left its Easel's address.
+pub fn easel_closed(tab: NodeId) {
+    unsafe { arbalete_ui_chrome_easel_closed(tab_number(tab)) };
+}
+
+/// Gives the window's interface a capture of its page, a PNG in base64, at `frame`, x, y, width
+/// and height in points from the window's top left corner, with its blocks as JSON.
+pub fn captured(window: Window, base64: &str, mode: u32, frame: [i32; 4], blocks: &str) {
+    let (Ok(base64), Ok(blocks)) = (CString::new(base64), CString::new(blocks)) else {
+        return;
+    };
+    let [x, y, width, height] = frame.map(f64::from);
+    unsafe {
+        arbalete_ui_chrome_captured(
+            window.id(),
+            base64.as_ptr(),
+            mode,
+            x,
+            y,
+            width,
+            height,
+            blocks.as_ptr(),
+        );
+    };
 }
 
 /// Fills the window's sidebar view, an `NSView` that lives as long as the window.

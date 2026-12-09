@@ -208,13 +208,15 @@ final class CaptureChrome {
         closeVeil()
         let scale = parent.backingScaleFactor
         let size = CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
-        if let easel, let board = pageContainers[easel.id]?.board {
+        if let easel, let board = pageContainers[easel.id]?.board ?? chromeBoard(Int64(easel.id)) {
             let tab = model.activeTab
             board.canvas.addCapture(
                 image, size: size, url: tab?.url ?? "", title: tab?.label ?? "",
                 icon: uiImage(tab?.favicon), page: page)
             // Like Arc's, the Easel shows in Peek, unless it shows already.
-            guard board.isHiddenOrHasHiddenAncestor else { return tell("Added to Easel") }
+            guard board.isHiddenOrHasHiddenAncestor, pageContainers[easel.id] != nil else {
+                return tell("Added to Easel")
+            }
             return model.run("peek-easel", easel.id)
         }
         guard let png = pngData(image) else { return }

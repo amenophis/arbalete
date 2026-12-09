@@ -16,6 +16,8 @@ mod devtools;
 mod downloads;
 #[path = "chrome/downloads_ui.rs"]
 mod downloads_ui;
+#[path = "chrome/easels.rs"]
+mod easels;
 #[path = "engine_chrome/mod.rs"]
 mod engine;
 mod files;
