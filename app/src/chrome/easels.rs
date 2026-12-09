@@ -71,6 +71,11 @@ fn easels_dir() -> Option<PathBuf> {
     Some(crate::tabs::data_dir()?.join("Easels"))
 }
 
+/// The folder of the Easel `number`'s board.
+pub fn dir(number: u64) -> Option<PathBuf> {
+    Some(easel::dir(&easels_dir()?, number))
+}
+
 /// A number for a new Easel: none of the tabs, open or archived, shows it.
 pub fn new_number(sidebar: &Sidebar) -> Option<u64> {
     let open = sidebar.tabs().map(|(_, tab)| tab.url.as_str());

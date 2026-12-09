@@ -210,6 +210,30 @@ pub fn window_opened(window: Window, sidebar: *mut c_void) {
     changed();
 }
 
+/// Reads the sidebar's model.
+pub fn with_sidebar<R>(read: impl FnOnce(&Sidebar) -> R) -> R {
+    with(|app| read(&app.sidebar))
+}
+
+/// Changes the sidebar's model as `window` views it, for an import, and shows the change. An
+/// import replaces the first launch's sidebar: the other windows then show what a new one would.
+pub fn import<R>(window: Window, change: impl FnOnce(&mut Sidebar) -> R) -> Option<R> {
+    update(|app| {
+        if !app.view(window) {
+            return None;
+        }
+        let untouched = app.sidebar == Sidebar::default();
+        let changed = change(&mut app.sidebar);
+        if untouched && app.sidebar != Sidebar::default() {
+            let fresh = app.sidebar.new_window_view();
+            for shown in app.open.iter_mut().filter(|shown| shown.window != window) {
+                shown.view = fresh.clone();
+            }
+        }
+        Some(changed)
+    })
+}
+
 /// The settings in the data directory, as the CEF build saves them, read once: this engine does
 /// not change them yet.
 pub fn settings() -> crate::settings::Settings {
@@ -1004,6 +1028,11 @@ pub fn command(window: Window, command: Command) {
                 media_command(page, action);
             }
         }
+        Command::ShowImport => crate::import::show(window),
+        Command::ImportReady => crate::import::send_sources(window),
+        Command::CloseImport => crate::import::close(window),
+        Command::Import(choices) => crate::import::run(window, choices),
+        Command::OpenFullDiskAccess => crate::import::open_full_disk_access(),
         Command::NewBoost
         | Command::EditBoost(_)
         | Command::ChangeBoost(..)

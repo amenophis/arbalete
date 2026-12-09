@@ -16,6 +16,8 @@ import SwiftUI
     let permissionPrompt: PermissionPrompt
     /// The Boost editor's panel, over the shown page.
     let boostEditor: BoostEditorModel
+    /// The import assistant, over the room.
+    let importer: ImportModel
     /// The board of the Easel tab shown, over the room, and the capture veil over the page.
     let easel: ChromeEaselRoom
     let capture: CaptureChrome
@@ -86,6 +88,9 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
         let permission = PermissionPrompt(app: model)
         let permissionSurface = Surface(in: host, radius: 14) { PermissionView(prompt: permission) }
         permissionSurface.pops = true
+        let importer = ImportModel(app: model)
+        let importSurface = Surface(in: host, radius: 16) { ImportView(model: importer) }
+        importSurface.takesKeyboard = true
         let boostEditor = BoostEditorModel(in: host, app: model)
         // The page's room, right of the sidebar, which the panel keeps to.
         let placeBoostEditor = { [weak parent, weak layer, weak boostEditor] in
@@ -121,8 +126,8 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
         }
         chromeWindows[window] = ChromeWindow(
             model: model, column: parent, commandBar: bar, permissionPrompt: permission,
-            boostEditor: boostEditor, easel: easel, capture: capture, toasts: toasts, peek: PeekChrome(in: host, model: model, pageUnder: true), scrim: Scrim(),
-            surfaces: ["overlay": overlay, "permission": permissionSurface],
+            boostEditor: boostEditor, importer: importer, easel: easel, capture: capture, toasts: toasts, peek: PeekChrome(in: host, model: model, pageUnder: true), scrim: Scrim(),
+            surfaces: ["overlay": overlay, "permission": permissionSurface, "import": importSurface],
             layer: layer, clicks: clicks, resizes: resizes)
         // ⌥⌘N asks the app, which knows the search engine, for the Command Bar opening a Little
         // Arbalete window.
@@ -258,6 +263,7 @@ public func chromeEvent(
         case "overlay": open.commandBar.handle(name, detail)
         case "permission": open.permissionPrompt.handle(name, detail)
         case "boost": open.boostEditor.handle(name, detail)
+        case "import": open.importer.handle(name, detail)
         // The Command Bar opening a Little Arbalete window, which the window's model runs.
         case "little": littleCommandBar?.handle(name, detail)
         default: break
