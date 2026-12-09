@@ -989,5 +989,44 @@ does. Every path takes it from there: the `Sec-CH-UA` headers of navigations and
 requests, and `navigator.userAgentData`. The list shuffles it with Chromium's brand and the GREASE
 one. Its version is Chromium's, as for Chromium's own brand, rather than the app's.
 
-The product's name, identifier, icon and data folder (the `BRANDING` file) wait for a decision
-on how this engine's app replaces the CEF build's.
+The product's name, identifier, icon and data folder are section 30's.
+
+## 30. Branding (step 4)
+
+Decided on 2026-12-09: this engine's app takes the CEF build's identity now, so that the switch
+(step 5) changes nothing macOS ties to it: permissions, the default browser and the keychain item.
+
+- **Name, identifier and icon**: those of `mise run app`, a development bundle, "Arbalete Dev"
+  (`io.github.amenophis.arbalete.dev`) with its dashed icon, unless `ARBALETE_BUNDLE_ID`,
+  `ARBALETE_BUNDLE_NAME` and `ARBALETE_ICON` name a release's, as `mise run release` does.
+  `engine/build.sh` writes them into Chromium's `BRANDING` file and its `app.icns`, which it
+  restores before each build. The app, its framework and its helpers take the name.
+- **The name in Chrome's menus** ("About", "Hide", "Quit"): `13-chromium_strings-grd.patch`
+  makes the product name, which is not translated, "Arbalete", a development bundle's too, whose
+  Dock and Finder name stays "Arbalete Dev". Chrome's other sentences that name "Chromium" are
+  translated with the name in them: they stay. Those are its settings and dialogs, the window
+  title's suffix (" – Chromium") that the Window menu and Mission Control show, and the reasons
+  macOS gives as it asks for the camera, the microphone, the location or Bluetooth
+  (`InfoPlist.strings`).
+- **The icon**: `12-app-Info-plist.patch` drops `CFBundleIconName`, so that macOS shows the
+  bundle's `app.icns` rather than Chromium's compiled asset catalog.
+- **The data folder**: the same patch sets `CrProductDirName`, so that the Chromium profile is in
+  a `Chromium` folder of the app's data folder (`Arbalete Dev/Chromium`). The CEF build's profile
+  is the data folder itself: neither engine reads the other's. Bringing the CEF profile over is
+  the switch's migration.
+- **The keychain**: the item is already the CEF build's (patch 08). Like the CEF build's, a
+  development bundle never reads or makes the real one: `09-keychain_key_provider-mm.patch` now
+  takes the mock keychain for an identifier with a `dev` part, as for `ARBALETE_DATA_DIR`.
+- **Crash reports**: Chromium keeps them in its default data folder whatever `--user-data-dir`
+  says, so in the app's real one now. `14-chrome_paths-cc.patch` keeps a run on
+  `ARBALETE_DATA_DIR`'s in that folder, so tests never write the real one.
+- **Chromium's first run**: Arbalete has its own welcome and asks to be the default browser
+  itself. `15-chrome_main_delegate-cc.patch` gives the browser process `--no-first-run` and
+  `--no-default-browser-check`, so Chromium's welcome page and its default browser bar never
+  show. `16-infobar_utils-cc.patch` drops the bar saying that Google API keys are missing:
+  Arbalete ships without them on purpose.
+
+A development bundle of this engine and one of the CEF build share an identifier, so only one of
+them should be installed or registered as the default browser at a time; they share their
+preferences (`NSUserDefaults`) too. macOS asks this engine's app again for what it allowed
+Chromium, such as reading the Documents folder.
