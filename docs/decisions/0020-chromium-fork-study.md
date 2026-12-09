@@ -836,3 +836,19 @@ Not ported yet: a call's window, Google Meet's, as its tab is left, which waits 
 tell which pages hold a call, and which Chrome's own automatic Picture in Picture may open already
 for a site that offers it, after asking the user: not tested, as it needs a call; floating the videos of a window that goes out of sight; and the site
 controls' switch, which the settings file holds until they are ported.
+
+## 22. The import assistant (step 4)
+
+The import assistant comes as in the CEF build (decision 0007), over the window's room: the same
+view, the browsers found in the user's home (`ARBALETE_HOME` in tests), read on a thread of its own
+by the core, whose Spaces, tabs, favorites, folders, splits and icons go into the sidebar's model,
+Arc's Easels into the data folder and Arc's Boosts into each profile's, as the CEF build does. The
+history goes into Chrome's, through the engine's one new call, `import_history`, Chrome's
+`HistoryService::AddPagesWithDetails` as its own importers use it, in the window's profile: this
+engine runs every profile of the sidebar in one Chrome profile so far. A large history is listed on
+a thread of the app's and parsed on one of Chrome's, as the CEF build merges it on a thread of its
+own. The engine's `post` now
+takes work from any thread onto the main one, which the import's thread needs. No new patch.
+
+Not ported yet: the extensions an import finds, offered once it is done; the cookies and the saved
+passwords; and the welcome flow, which imports at the first launch.
