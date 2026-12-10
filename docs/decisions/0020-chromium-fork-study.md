@@ -649,7 +649,7 @@ What a day of browsing asks of the window, beyond driving its tabs from the side
   folder made a Space, a Space made a folder, the pinned address, removing a favorite or a Space, and
   dragging Spaces into another order. Closing a tab and dragging rows within or between Spaces were ported
   with the tabs. What needs a part of the window not ported yet, like splits, muting,
-  profiles, GitHub folders, themes, the library and closed tabs to reopen, does nothing yet. The interface
+  profiles, GitHub folders and themes, does nothing yet. The interface
   does not grow.
 - **Every window** the app drives, not only the first: each has its own sidebar and its own view of the
   model, its displayed Space and each Space's selected tab, as in the CEF build. A new window, Chrome's or
@@ -672,8 +672,7 @@ came from, whose tab's profile it is filed under. Chrome's own history of past d
 does (`app/src/downloads.rs`), and every window's sidebar shows it. Cancelling goes back to Chrome
 (`cancel_download`); opening a file and showing it in Finder are the app's, shared by both engines
 (`app/src/files.rs`). No new patch. Not ported yet: the profile's download location, which Chrome's
-settings replace for now, the library's Media section, and keeping the Web Store's packages out of the
-list.
+settings replace for now, and keeping the Web Store's packages out of the list.
 
 ## 14. Permissions (step 4)
 
@@ -784,8 +783,8 @@ Boost in the Command Bar opens it. The app's side of the session (`app/src/chrom
 the messages and hands each answer to whoever asked; Easels, media and the developer tools will speak
 through it too.
 
-Not ported yet: the code's editor, Monaco, which the Chromium app does not bundle; the site controls
-and the library, which list the Boosts and turn them on and off, and so a Boost of the menus; Boosts in
+Not ported yet: the code's editor, Monaco, which the Chromium app does not bundle; the site controls,
+which list the Boosts and turn them on and off, and so a Boost of the menus; Boosts in
 Peek's page and in Little Arbalete windows; importing Arc's Boosts; and the editor's place in a split,
 which is the whole room rather than the active pane.
 
@@ -802,8 +801,7 @@ its blocks, then show the CEF build's veil and bar over the room; a capture goes
 open, whose board adds it itself when the interface holds it, or to a new one, opened behind the
 page.
 
-Not ported yet: live captures, which follow the page; the Easel in Peek; the library and Save to
-Library; an Easel in a split, and capturing a page in one; showing a new Easel made from a
+Not ported yet: live captures, which follow the page; the Easel in Peek; an Easel in a split, and capturing a page in one; showing a new Easel made from a
 capture, which the CEF build shows in Peek; and sweeping the boards of Easels no longer in any
 sidebar.
 
@@ -977,7 +975,7 @@ menu. The CEF build's `alloy-webui.patch` and its printing through a PDF have no
   site. Its installs go through Chrome's own flow, with none of the CEF build's work around the
   windows Chromium opened by itself.
 - **Not decided:** `chrome://settings` still shows "You and Google". The table above lists the
-  options, which wait for a product decision. Arbalete's own settings, history, Library and
+  options, which wait for a product decision. Arbalete's own history and
   toolbar, which the Command Bar opens in the CEF build, are not ported yet.
 
 ## 29. The user agent (step 4)
@@ -1048,7 +1046,7 @@ build, from the app's model rather than Chrome's:
 - **Closed tabs** are the app's own list, which both engines now share (`app/src/closed.rs`): the last
   25, until the app quits, each going back in its folder, section or split. Chrome's own list
   (`TabRestoreService`) knows nothing of Spaces, folders or splits. A tab a page, an extension or
-  Chrome's menu closes joins it too. Tabs closed go to the archive, which the library will show.
+  Chrome's menu closes joins it too. Tabs closed go to the archive, which the library shows (section 34).
 - **Undo and redo** take the sidebar back and forth (`arbalete_core::undo`). Each command of the user
   that changes it is one edit, those it runs on the way included.
 - **The keys**: ⌘W and ⇧⌘T go to the app's sidebar, taken as ⌘T is (section 12): a tab closed with
@@ -1114,3 +1112,27 @@ with the app's menu; creating and deleting profiles, and a profile's download lo
 profiles of their own in Chrome, as one Chrome profile holds them all for now; and the search engine's
 suggestions, which the Command Bar does not show yet. The site controls, which keep a site awake, are
 not ported either: the settings only let such a site sleep again.
+
+## 34. The library (step 4)
+
+Decided on 2026-12-10. The library is the CEF build's view (`app/macos/Library.swift`), with its media,
+downloads, Spaces, Boosts and archived tabs, opened from the sidebar's button and the Command Bar.
+
+- **Over the page, not beside it.** The library needs 180 points more than the sidebar, and its Spaces
+  nearly the whole window. Chrome keeps its column under 400 points, so the sidebar moves to a wider
+  panel over the page's edge, which the page does not see. The CEF build moves its page aside.
+  The panel goes while a page fills the window in full screen. Peek, whose page shows under it, closes
+  the library, and the library closes Peek.
+- **With the sidebar hidden**, the one floating over the page takes the library's width too. The CEF
+  build's keeps the sidebar's, which cuts the library.
+- **Archived tabs** come from the app's model. The list is sent again as tabs join or leave it, as the
+  library names the tab to restore by its rank.
+- **Boosts** are those of the profile of the Space shown, which its rows act on: the Boost editor's may
+  be another's. One opened from the library shows its site in
+  a tab, where the CEF build uses Peek.
+- **Pictures and videos** open in the CEF build's viewer, over the window, and Save to Library keeps a
+  capture there. Both engines share how a capture is kept (`app/src/downloads.rs`).
+- **No new patch nor call** in the C interface.
+
+Not ported yet: the swipes that open and close the library; its slide; and what its Spaces ask of parts
+missing elsewhere too: a new Space, a Space's theme and its profile.
