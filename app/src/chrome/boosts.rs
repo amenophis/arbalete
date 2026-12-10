@@ -35,9 +35,18 @@ struct Editor {
     picking: bool,
 }
 
+impl Editor {
+    /// Whether it edits `profile`'s Boost `id`: each profile numbers its own.
+    fn edits(&self, profile: ProfileId, id: boosts::BoostId) -> bool {
+        self.profile == profile && self.editing.boost.id == id
+    }
+}
+
 thread_local! {
     /// Each profile's Boosts, read from its directory the first time they are needed.
     static BOOSTS: RefCell<HashMap<ProfileId, Boosts>> = RefCell::default();
+    /// The list each window's library was last sent (send_changed).
+    static SENT: RefCell<HashMap<Window, String>> = RefCell::default();
     static PAGES: RefCell<HashMap<Page, BoostPage>> = RefCell::default();
     static EDITOR: RefCell<Option<Editor>> = const { RefCell::new(None) };
     /// The zap picker's world in the edited page, while it runs.
@@ -92,6 +101,7 @@ fn apply_boosts(profile: ProfileId, site: &str, reload: bool, change: impl FnOnc
             eprintln!("cannot save the Boosts: {error}");
         }
     }
+    send_changed();
     let reload = reload && boosts.scripts() != scripts_before;
     let pages: Vec<Page> = PAGES.with_borrow(|pages| {
         pages
@@ -197,6 +207,33 @@ fn add_scripts(page: Page, boosts: &Boosts, immediately: bool) {
     }
 }
 
+/// What the window's library lists: the Boosts of the profile of the Space it shows.
+fn library_list(window: Window) -> String {
+    let profile = crate::tabs::shown_profile(window);
+    let list: Vec<_> = with_boosts(profile, |boosts| {
+        boosts
+            .list()
+            .iter()
+            .map(|b| json!({ "id": b.id, "site": b.site, "title": b.title, "active": b.active }))
+            .collect()
+    });
+    json!(list).to_string()
+}
+
+/// Sends the windows' libraries their Boosts, where they changed or another profile shows.
+pub fn send_changed() {
+    let lists: HashMap<_, _> = crate::tabs::windows()
+        .into_iter()
+        .map(|window| (window, library_list(window)))
+        .collect();
+    let sent = SENT.replace(lists.clone());
+    for (window, list) in lists {
+        if sent.get(&window) != Some(&list) {
+            ui::send(window, "arbalete:boosts", &list);
+        }
+    }
+}
+
 fn remove_script(page: Page, identifier: String) {
     let params = json!({ "identifier": identifier });
     send(page, "Page.removeScriptToEvaluateOnNewDocument", params);
@@ -218,18 +255,20 @@ pub fn devtools_message(page: Page, message: &serde_json::Value) {
 pub fn command(window: Window, command: Command) {
     match command {
         Command::NewBoost => new_boost(window),
-        Command::EditBoost(id) => open_boost(window, id),
+        // From the library too, whose Boosts the CEF build opens in Peek.
+        Command::EditBoost(id) | Command::PeekBoost(id) => open_boost(window, id),
+        Command::SendBoosts => ui::send(window, "arbalete:boosts", &library_list(window)),
         Command::ChangeBoost(boost, gesture) => change_boost(*boost, gesture),
         Command::BoostEditor(action) => editor_action(action),
         Command::SetBoostActive(id, active) => {
-            let profile = profile(window);
+            let profile = crate::tabs::shown_profile(window);
             let Some(site) = site_of(profile, id) else {
                 return;
             };
             apply_boosts(profile, &site, true, |boosts| boosts.set_active(id, active));
             // Turning one on turns the site's others off, the edited one maybe.
             EDITOR.with_borrow_mut(|editor| {
-                if let Some(editor) = editor.as_mut() {
+                if let Some(editor) = editor.as_mut().filter(|e| e.profile == profile) {
                     let kept = with_boosts(profile, |boosts| {
                         boosts.get(editor.editing.boost.id).map(|b| b.active)
                     });
@@ -239,7 +278,7 @@ pub fn command(window: Window, command: Command) {
             send_editor();
         }
         Command::RenameBoost(id, title) => {
-            let profile = profile(window);
+            let profile = crate::tabs::shown_profile(window);
             let title = title.trim();
             let Some(mut boost) = with_boosts(profile, |boosts| boosts.get(id).cloned())
                 .filter(|_| !title.is_empty())
@@ -250,31 +289,24 @@ pub fn command(window: Window, command: Command) {
             let site = boost.site.clone();
             apply_boosts(profile, &site, true, |boosts| boosts.update(boost));
             EDITOR.with_borrow_mut(|editor| {
-                if let Some(editor) = editor.as_mut().filter(|e| e.editing.boost.id == id) {
+                if let Some(editor) = editor.as_mut().filter(|e| e.edits(profile, id)) {
                     editor.editing.boost.title = title.to_string();
                 }
             });
             send_editor();
         }
         Command::DeleteBoost(id) => {
-            let profile = profile(window);
+            let profile = crate::tabs::shown_profile(window);
             let Some(site) = site_of(profile, id) else {
                 return;
             };
-            if EDITOR.with_borrow(|e| e.as_ref().is_some_and(|e| e.editing.boost.id == id)) {
+            if EDITOR.with_borrow(|e| e.as_ref().is_some_and(|e| e.edits(profile, id))) {
                 close_editor();
             }
             apply_boosts(profile, &site, true, |boosts| boosts.delete(id));
         }
         _ => {}
     }
-}
-
-/// The profile of the editor's Boost, or else of the page `window` shows.
-fn profile(window: Window) -> ProfileId {
-    EDITOR
-        .with_borrow(|editor| editor.as_ref().map(|e| e.profile))
-        .unwrap_or_else(|| crate::tabs::page_profile(crate::tabs::shown_page(window)))
 }
 
 fn site_of(profile: ProfileId, id: boosts::BoostId) -> Option<String> {
@@ -292,7 +324,7 @@ fn new_boost(window: Window) {
     else {
         return;
     };
-    let profile = crate::tabs::page_profile(Some(page));
+    let profile = crate::tabs::shown_profile(window);
     let mut id = 0;
     apply_boosts(profile, &site, true, |boosts| id = boosts.create(&site));
     open_boost(window, id);
@@ -301,7 +333,7 @@ fn new_boost(window: Window) {
 /// Opens the editor on a Boost of the displayed profile, which turns it on, over a page of its
 /// site: the window's shown one, or a new tab.
 fn open_boost(window: Window, id: boosts::BoostId) {
-    let profile = crate::tabs::page_profile(crate::tabs::shown_page(window));
+    let profile = crate::tabs::shown_profile(window);
     let Some(site) = site_of(profile, id) else {
         return;
     };
@@ -436,15 +468,16 @@ pub fn import(profile: ProfileId, imported: Vec<Boost>) {
 /// Closes the editor once its window shows a page of another site, or its window went; after
 /// each change to the windows.
 pub fn check_editor() {
-    let Some((window, site)) = EDITOR.with_borrow(|editor| {
+    let Some((window, profile, site)) = EDITOR.with_borrow(|editor| {
         editor
             .as_ref()
-            .map(|e| (e.window, e.editing.boost.site.clone()))
+            .map(|e| (e.window, e.profile, e.editing.boost.site.clone()))
     }) else {
         return;
     };
     let gone = !crate::tabs::windows().contains(&window);
-    if gone || edited_site(window).is_some_and(|shown| shown != site) {
+    let left = gone || crate::tabs::shown_profile(window) != profile;
+    if left || edited_site(window).is_some_and(|shown| shown != site) {
         close_editor();
     }
 }

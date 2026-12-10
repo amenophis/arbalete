@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import WebKit
 
@@ -40,8 +41,12 @@ import WebKit
     let resizes: [NSObjectProtocol]
     /// Floats the sidebar above the page, or reveals it, while the column hides.
     let floating: SidebarHost
+    let library: LibraryPanel
+    /// The library's images and videos, over the window.
+    let viewer: MediaViewer
 
     func close() {
+        viewer.close()
         floating.close()
         onboarding.show(false)
         if let host = model.host { overlays[ObjectIdentifier(host)] = nil }
@@ -93,7 +98,10 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
         let floating = SidebarHost(window: host, model: model, docked: sidebarView(model))
         floating.parent = { [weak layer] in layer }
         floating.dock(in: parent)
+        let library = LibraryPanel(model: model, sidebar: floating, column: parent, in: layer)
         overlays[ObjectIdentifier(host)] = { [weak layer] in layer }
+        let viewer = MediaViewer(in: host, model: model)
+        model.viewingChanged = { [weak viewer] in viewer?.update() }
         let bar = CommandBar(app: model)
         let overlay = commandBarSurface(for: bar, in: host)
         let permission = PermissionPrompt(app: model)
@@ -127,10 +135,14 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
             (NSView.frameDidChangeNotification, parent),
         ].map { name, object in
             NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) {
-                [weak bar, weak permission, weak parent, weak layer, weak easel, weak scrim] _ in
+                [
+                    weak bar, weak permission, weak parent, weak layer, weak easel, weak scrim,
+                    weak library
+                ] _ in
                 MainActor.assumeIsolated {
                     bar?.placeAgain()
                     permission?.placeAgain()
+                    library?.resize()
                     placeBoostEditor()
                     if let parent, let layer {
                         easel?.place(roomFrame(parent, layer))
@@ -157,7 +169,8 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
             model: model, column: parent, commandBar: bar, permissionPrompt: permission,
             boostEditor: boostEditor, importer: importer, onboarding: OnboardingModel(app: model), easel: easel, capture: capture, toasts: toasts, peek: PeekChrome(in: host, model: model, pageUnder: true), scrim: scrim,
             surfaces: ["overlay": overlay, "permission": permissionSurface, "import": importSurface],
-            layer: layer, clicks: clicks, resizes: resizes, floating: floating)
+            layer: layer, clicks: clicks, resizes: resizes, floating: floating,
+            library: library, viewer: viewer)
         // ⌥⌘N asks the app, which knows the search engine, for the Command Bar opening a Little
         // Arbalete window.
         chromeNewLittle = { chromeWindows.values.first?.model.run("new-little") }
@@ -268,6 +281,91 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
     }
 }
 
+/// Holds the docked sidebar while it shows the library, wider than the column, which Chrome keeps
+/// under 400 points: over the edge of the page, or over all of it but a strip for the Spaces. The
+/// CEF build moves the page aside instead. Floats the sidebar too, as wide.
+@MainActor private final class LibraryPanel: NSVisualEffectView {
+    /// How much wider than the sidebar the library is, and the page's strip its Spaces leave
+    /// (LIBRARY_WIDTH and LIBRARY_STRIP in the CEF build's app/src/shell).
+    private static let wider: CGFloat = 180
+    private static let strip: CGFloat = 46
+    private let model: AppModel
+    private let sidebar: SidebarHost
+    private weak var column: NSView?
+    private var watch: [AnyCancellable] = []
+    /// The docked sidebar is here rather than in the column.
+    private var holds = false
+    /// Whether the pointer revealed the sidebar that floats; nil while none does.
+    private var floating: Bool?
+
+    /// Under what shows later in `layer`.
+    init(model: AppModel, sidebar: SidebarHost, column: NSView, in layer: NSView) {
+        self.model = model
+        self.sidebar = sidebar
+        self.column = column
+        super.init(frame: .zero)
+        material = .sidebar
+        blendingMode = .behindWindow
+        state = .active
+        isHidden = true
+        layer.addSubview(self, positioned: .below, relativeTo: nil)
+        // Once they changed: their publishers tell before.
+        model.$libraryShown.removeDuplicates().dropFirst().map { _ in }
+            .merge(with: model.$section.removeDuplicates().dropFirst().map { _ in })
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.follow() }
+            .store(in: &watch)
+        // The column goes while a page fills the window in full screen, like a video.
+        column.publisher(for: \.isHidden).removeDuplicates()
+            .sink { [weak self] _ in self?.resize() }
+            .store(in: &watch)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    /// Docks the sidebar here while it shows the library, else in the column.
+    func dock() {
+        floating = nil
+        holds = model.libraryShown
+        resize()
+        if let home = holds ? self : column { sidebar.dock(in: home) }
+    }
+
+    /// Shows the sidebar above the page, or the strip that reveals it.
+    func float(shown: Bool, revealed: Bool) {
+        holds = false
+        resize()
+        floating = shown ? revealed : nil
+        guard let column, let layer = superview else { return }
+        let frame = NSRect(
+            x: floatInset, y: floatInset,
+            width: column.frame.width + (model.libraryShown ? Self.wider : 0),
+            height: layer.bounds.height - 2 * floatInset)
+        sidebar.place(shown ? frame : nil, floating: true, revealed: revealed)
+    }
+
+    /// Moves the sidebar as the library shows or goes, and takes its section's width.
+    private func follow() {
+        // They would show over each other (chromePeek).
+        if model.libraryShown { model.run("close-peek") }
+        if let floating {
+            float(shown: true, revealed: floating)
+        } else if model.sidebarBeside, holds != model.libraryShown {
+            dock()
+        } else {
+            resize()
+        }
+    }
+
+    func resize() {
+        isHidden = !holds || column?.isHidden != false
+        guard !isHidden, let column, let layer = superview else { return }
+        let narrow = column.frame.width + Self.wider
+        let width = model.section.wide ? layer.bounds.width - Self.strip : narrow
+        frame = NSRect(x: 0, y: 0, width: max(narrow, width), height: layer.bounds.height)
+    }
+}
+
 /// The room right of the window's sidebar, in its points from its top left corner.
 @MainActor private func roomFrame(_ column: NSView, _ layer: NSView) -> NSRect {
     let left = column.isHidden ? 0 : column.frame.width
@@ -339,6 +437,8 @@ public func chromePeek(
         let card = shown ? NSRect(x: x, y: y, width: width, height: height) : nil
         open.scrim.show(card, left: open.column.isHidden ? 0 : open.column.frame.width, in: open.layer)
         open.peek.place(card)
+        // Peek's page shows under the library.
+        if shown, open.model.libraryShown { open.model.closeLibrary() }
     }
 }
 
@@ -442,14 +542,11 @@ public func chromeFloatSidebar(_ window: Int32, _ docked: Bool, _ floating: Bool
         // The window's buttons sit in the docked sidebar; a floating one draws its own.
         host.standardWindowButton(.closeButton)?.superview?.isHidden = !docked
         if docked {
-            open.floating.dock(in: open.column)
             open.model.sidebarFloating = false
             open.model.sidebarBeside = true
+            open.library.dock()
         } else {
-            let frame = NSRect(
-                x: floatInset, y: floatInset, width: open.column.frame.width,
-                height: open.layer.bounds.height - 2 * floatInset)
-            open.floating.place(floating ? frame : nil, floating: true, revealed: revealed)
+            open.library.float(shown: floating, revealed: revealed)
         }
         // What shows over the page's room follows it, as when the column changes size.
         NotificationCenter.default.post(

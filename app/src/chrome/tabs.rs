@@ -96,6 +96,8 @@ enum Opening {
 }
 
 thread_local! {
+    /// How many tabs the archive last sent held, and when its last and first ones joined it.
+    static ARCHIVE_SENT: Cell<(usize, [Option<u64>; 2])> = const { Cell::new((0, [None; 2])) };
     static APP: RefCell<App> = RefCell::default();
     static OPENING: Cell<Option<Opening>> = const { Cell::new(None) };
     static PENDING: Cell<bool> = const { Cell::new(false) };
@@ -129,6 +131,8 @@ fn changed() {
             PENDING.set(false);
             sync();
             send_state();
+            send_changed_archive();
+            crate::boosts::send_changed();
             save_later();
             crate::boosts::check_editor();
             let easels = with(|app| {
@@ -140,6 +144,25 @@ fn changed() {
             crate::easels::prune(&easels);
         });
     }
+}
+
+/// Sends the archive to every window once tabs joined or left it, as the library names the one to
+/// restore by its rank.
+fn send_changed_archive() {
+    let latest = with(|app| {
+        let archive = app.sidebar.archive();
+        let ends = [archive.first(), archive.last()];
+        (archive.len(), ends.map(|tab| Some(tab?.archived_at)))
+    });
+    if ARCHIVE_SENT.replace(latest) != latest {
+        windows().into_iter().for_each(send_archive);
+    }
+}
+
+/// Sends the window's library the archived tabs.
+fn send_archive(window: Window) {
+    let archive = with(|app| crate::sidebar_state::archive(&app.sidebar, str::to_string));
+    ui::send(window, "arbalete:archive", &archive.to_string());
 }
 
 /// How long a change waits to be saved, at most, as in the CEF build: a page changing its title
@@ -362,6 +385,32 @@ pub fn page_url(page: Page) -> Option<String> {
     })
 }
 
+/// The title a page's tab shows.
+pub fn page_title(page: Page) -> Option<String> {
+    with(|app| match &app.sidebar.node(*app.tabs.get(&page)?)?.kind {
+        NodeKind::Tab(tab) => Some(tab.label().to_string()),
+        _ => None,
+    })
+}
+
+/// Reads the app as `window` views it, without leaving the view it was in; none for a window the
+/// app does not drive.
+fn viewed<R>(window: Window, read: impl FnOnce(&App) -> R) -> Option<R> {
+    with_mut(|app| {
+        let viewing = app.viewing;
+        let found = app.view(window).then(|| read(app));
+        if let Some(viewing) = viewing {
+            app.view(viewing);
+        }
+        found
+    })
+}
+
+/// The profile of the Space `window` shows.
+pub fn shown_profile(window: Window) -> ProfileId {
+    viewed(window, |app| app.sidebar.displayed().profile).unwrap_or_else(|| page_profile(None))
+}
+
 /// The page of `tab`, while it has one loaded: not discarded.
 pub fn live_page(tab: NodeId) -> Option<Page> {
     with(|app| {
@@ -370,17 +419,9 @@ pub fn live_page(tab: NodeId) -> Option<Page> {
     })
 }
 
-/// The page `window` shows: its displayed Space's selected tab's, or a stray in front. Read
-/// without leaving the view the app was in.
+/// The page `window` shows: its displayed Space's selected tab's, or a stray in front.
 pub fn shown_page(window: Window) -> Option<Page> {
-    with_mut(|app| {
-        let viewing = app.viewing;
-        let shown = app.view(window).then(|| app.shown()).flatten();
-        if let Some(viewing) = viewing {
-            app.view(viewing);
-        }
-        shown
-    })
+    viewed(window, App::shown).flatten()
 }
 
 /// Whether `page` is a tab not loaded, which showing loads.
@@ -544,10 +585,7 @@ pub fn focused_window() -> Option<Window> {
 /// Space's profile; none without a window.
 pub fn little_spaces() -> Option<(serde_json::Value, serde_json::Value, serde_json::Value)> {
     let window = focused_window()?;
-    with_mut(|app| {
-        // The focused window's view, read without leaving the one the app was in.
-        let viewing = app.viewing;
-        app.view(window);
+    viewed(window, |app| {
         let sidebar = &app.sidebar;
         let space = sidebar.displayed();
         let spaces: Vec<_> = sidebar
@@ -561,15 +599,11 @@ pub fn little_spaces() -> Option<(serde_json::Value, serde_json::Value, serde_js
             .find(|p| p.id == space.profile)
             .map(|p| p.search_engine)
             .unwrap_or_default();
-        let names = (
+        (
             json!({ "title": space.title, "emoji": space.emoji }),
             json!(spaces),
             json!({ "name": engine.name(), "url": engine.url() }),
-        );
-        if let Some(viewing) = viewing {
-            app.view(viewing);
-        }
-        Some(names)
+        )
     })
 }
 
@@ -842,12 +876,39 @@ fn run_command(window: Window, command: Command) {
             SidebarMode::Revealed => SidebarMode::Hidden,
             mode => mode,
         }),
-        Command::ShowDownloads => {
+        Command::ShowDownloads | Command::ShowLibraryPage => {
             set_sidebar(window, |mode, _| match mode {
                 SidebarMode::Hidden => SidebarMode::Shown,
                 mode => mode,
             });
-            ui::send(window, "arbalete:show-downloads", "null");
+            let event = match command {
+                Command::ShowDownloads => "arbalete:show-downloads",
+                _ => "arbalete:open-library",
+            };
+            ui::send(window, event, "null");
+        }
+        Command::SendArchive => send_archive(window),
+        Command::RestoreArchived(rank) => {
+            let space = update(|app| {
+                let (space, tab) = app.sidebar.restore(rank, now()).ok()?;
+                app.front = None;
+                app.select(tab);
+                let spaces = app.sidebar.spaces();
+                let space = spaces.iter().find(|found| found.id == space)?;
+                Some(space.title.clone())
+            });
+            if let Some(space) = space {
+                let text = format!("Tab restored to {space}.");
+                toast(
+                    window,
+                    &json!({ "text": text, "icon": "tray.and.arrow.up" }),
+                );
+            }
+        }
+        Command::SaveCaptureToLibrary(file) => {
+            if let Some(page) = with(App::shown) {
+                crate::downloads_ui::keep_capture(page, &file);
+            }
         }
         Command::Peek(_) | Command::ClosePeek | Command::PeekPage(_) => {
             crate::peek::command(window, command);
@@ -1232,7 +1293,9 @@ fn run_command(window: Window, command: Command) {
         | Command::BoostEditor(_)
         | Command::SetBoostActive(..)
         | Command::RenameBoost(..)
-        | Command::DeleteBoost(_) => crate::boosts::command(window, command),
+        | Command::DeleteBoost(_)
+        | Command::PeekBoost(_)
+        | Command::SendBoosts => crate::boosts::command(window, command),
         Command::ShowSettings(_)
         | Command::HideSettings
         | Command::SettingsReady

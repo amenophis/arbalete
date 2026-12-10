@@ -134,6 +134,28 @@ impl<F: Fn(NodeId, &Tab, ProfileId) -> Value> Tree<'_, F> {
     }
 }
 
+/// The archived tabs as the library lists them, the most recent first, with their Space's name;
+/// `shown` tells the address the user sees for a tab's.
+pub fn archive(sidebar: &Sidebar, shown: impl Fn(&str) -> String) -> Value {
+    let spaces = sidebar.spaces();
+    sidebar
+        .archive()
+        .iter()
+        .map(|archived| {
+            let space = spaces.iter().find(|space| space.id == archived.space);
+            let profile = space.map_or(sidebar.displayed().profile, |space| space.profile);
+            json!({
+                "url": shown(&archived.tab.url),
+                "title": archived.tab.label(),
+                "favicon": favicon_url(profile, &archived.tab),
+                "space": space.map(|space| space.title.clone()),
+                "archivedAt": archived.archived_at,
+                "manual": archived.manual,
+            })
+        })
+        .collect()
+}
+
 /// Where the UI loads a tab's icon from: the app serves the profile's cached icons (favicon_file),
 /// from the UI's own origin so that the UI may read their pixels.
 /// An Easel's is a drawing's symbol, as "symbol:<name>".

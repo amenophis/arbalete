@@ -180,22 +180,15 @@ fn capture_message(message: &[u8]) -> bool {
 /// Keeps a capture in the library's Media, like Arc's Save to Library: moved into the data
 /// directory's Captures folder, named after the page, and listed with the downloads.
 pub(super) fn save_capture_to_library(file: &Path) {
-    let dir = DATA_DIR.get().expect("set").join("Captures");
-    if let Err(error) = std::fs::create_dir_all(&dir) {
-        return eprintln!("cannot create the Captures folder: {error}");
-    }
     let (title, url) = STATE.with_borrow_mut(|state| {
         active_tab(&mut state.sidebar)
-            .map(|tab| (tab.label().replace('/', "-"), tab.url.clone()))
+            .map(|tab| (tab.label().to_string(), tab.url.clone()))
             .unwrap_or_else(|| ("Capture".into(), String::new()))
     });
-    let path = downloads::unique_path(&dir, &format!("{title}.png"), Path::exists);
-    if std::fs::rename(file, &path).is_err() {
-        if let Err(error) = std::fs::copy(file, &path) {
-            return eprintln!("cannot keep the capture: {error}");
-        }
-        let _ = std::fs::remove_file(file);
-    }
+    let path = match downloads::keep_capture(file, DATA_DIR.get().expect("set"), &title) {
+        Ok(path) => path,
+        Err(error) => return eprintln!("cannot keep the capture: {error}"),
+    };
     DOWNLOADS.with_borrow_mut(|list| {
         let id = downloads::next_id(list);
         let mut capture = Download::saved(id, path, url, now());
