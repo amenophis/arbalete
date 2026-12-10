@@ -43,7 +43,7 @@ let actions: [(title: String, command: String)] = [
     ("Previous Space", command("previous-space")),
     ("Toggle Sidebar", command("toggle-sidebar")),
     ("Toggle Toolbar", command("toggle-toolbar")),
-    ("Open Library", command("show-library")),
+    ("Open Library", command("show-library-page")),
     ("Show History", command("show-history")),
     ("Show Downloads", command("show-downloads")),
     ("Manage Extensions", command("manage-extensions")),

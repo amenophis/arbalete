@@ -24,27 +24,7 @@ pub(super) fn check_archive() {
 
 /// Sends the library the archived tabs, the most recent first, with their Space's name.
 pub(super) fn send_archive() {
-    let json = STATE.with_borrow(|state| {
-        let sidebar = &state.sidebar;
-        let spaces = sidebar.spaces();
-        let items: Vec<_> = sidebar
-            .archive()
-            .iter()
-            .map(|archived| {
-                let space = spaces.iter().find(|space| space.id == archived.space);
-                let profile = space.map_or(sidebar.displayed().profile, |space| space.profile);
-                json!({
-                    "url": shown_url(&archived.tab.url),
-                    "title": archived.tab.label(),
-                    "favicon": favicon_url(profile, &archived.tab),
-                    "space": space.map(|space| space.title.clone()),
-                    "archivedAt": archived.archived_at,
-                    "manual": archived.manual,
-                })
-            })
-            .collect();
-        serde_json::Value::from(items)
-    });
+    let json = STATE.with_borrow(|state| crate::sidebar_state::archive(&state.sidebar, shown_url));
     let json = json.to_string();
     in_each_window(|| send_surface("sidebar", "arbalete:archive", &json));
 }

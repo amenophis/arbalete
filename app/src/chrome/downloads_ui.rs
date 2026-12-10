@@ -3,8 +3,8 @@
 //! build does (app/src/downloads.rs), in every window's sidebar, and keeps the list in
 //! `ARBALETE_DATA_DIR`.
 //!
-//! Not ported yet: the profile's download location, the library's Media section and the Web
-//! Store's packages kept out of the list.
+//! Not ported yet: the profile's download location and the Web Store's packages kept out of the
+//! list.
 
 use crate::command::DownloadAction;
 use crate::downloads::{self, Download, State};
@@ -12,7 +12,7 @@ use crate::engine::{self, Page, Window};
 use crate::ui;
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 thread_local! {
@@ -54,13 +54,8 @@ pub fn updated(
             // Listed once Chrome knows where it goes.
             None if path.as_os_str().is_empty() => return (false, false),
             None => {
-                let started = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |time| {
-                        i64::try_from(time.as_millis()).unwrap_or(i64::MAX)
-                    });
                 let id = downloads::next_id(list);
-                let mut download = Download::new(id, engine_id, path.clone(), url, started);
+                let mut download = Download::new(id, engine_id, path.clone(), url, now());
                 download.profile = Some(profile);
                 list.push(download);
                 (list.len() - 1, true)
@@ -126,6 +121,35 @@ pub fn command(action: DownloadAction, id: u32) {
             send_all();
         }
     }
+}
+
+/// Keeps the capture `file` of `page` in the library's Media, like Arc's Save to Library, listed
+/// with the downloads.
+pub fn keep_capture(page: Page, file: &Path) {
+    let Some(data) = crate::tabs::data_dir() else {
+        return;
+    };
+    let title = crate::tabs::page_title(page).unwrap_or_else(|| "Capture".into());
+    let path = match downloads::keep_capture(file, &data, &title) {
+        Ok(path) => path,
+        Err(error) => return eprintln!("cannot keep the capture: {error}"),
+    };
+    let url = crate::tabs::page_url(page).unwrap_or_default();
+    with_list(|list| {
+        let mut capture = Download::saved(downloads::next_id(list), path, url, now());
+        capture.profile = Some(crate::tabs::page_profile(Some(page)));
+        list.push(capture);
+    });
+    save();
+    send_all();
+}
+
+/// Now, in milliseconds since the Unix epoch.
+fn now() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| {
+        i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+    })
 }
 
 /// Sends a window's sidebar the downloads, which it shows at its bottom and in the library.

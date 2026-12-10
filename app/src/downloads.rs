@@ -176,6 +176,21 @@ pub fn next_id(downloads: &[Download]) -> u32 {
         .unwrap_or(0)
 }
 
+/// Moves the capture `file` of a page titled `title` into the data directory's Captures folder,
+/// named after the page; returns where it is.
+pub fn keep_capture(file: &Path, data: &Path, title: &str) -> io::Result<PathBuf> {
+    let dir = data.join("Captures");
+    fs::create_dir_all(&dir)?;
+    let name = format!("{}.png", title.replace('/', "-"));
+    let path = unique_path(&dir, &name, Path::exists);
+    // Out of another volume, it is copied.
+    if fs::rename(file, &path).is_err() {
+        fs::copy(file, &path)?;
+        let _ = fs::remove_file(file);
+    }
+    Ok(path)
+}
+
 /// A path in `dir` for a file named `name` that `taken` does not refuse: `report.pdf`, then
 /// `report (1).pdf`, `report (2).pdf`… A name holding a path keeps only its last part.
 pub fn unique_path(dir: &Path, name: &str, taken: impl Fn(&Path) -> bool) -> PathBuf {
