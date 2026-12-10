@@ -639,8 +639,8 @@ What a day of browsing asks of the window, beyond driving its tabs from the side
   test would keep its clicks. Chrome's keys for a new tab and for the address open it instead: taken as
   high-priority accelerators on the window's focus manager, before Chrome's, in the window the app drives
   only; the File menu's items stay Chrome's. It opens an address or a search in a new tab or in the shown
-  one, and switches to an open tab, then gives the page the keyboard back. History pages, the search
-  engine's suggestions, site searches, the tab switcher and `arb://` addresses are not ported yet. The
+  one, and switches to an open tab, then gives the page the keyboard back. Section 35 adds the
+  history's pages. The search engine's suggestions, the tab switcher and `arb://` addresses are not ported yet. The
   interface grows by `load_page`, `focus_page` and `window_command`.
 - **The sidebar's menus** are the CEF build's native menus, shown at the pointer from a module both
   engines share (`app/src/popup_menu.rs`), each giving it what runs the item picked. On //chrome the
@@ -975,8 +975,8 @@ menu. The CEF build's `alloy-webui.patch` and its printing through a PDF have no
   site. Its installs go through Chrome's own flow, with none of the CEF build's work around the
   windows Chromium opened by itself.
 - **Not decided:** `chrome://settings` still shows "You and Google". The table above lists the
-  options, which wait for a product decision. Arbalete's own history and
-  toolbar, which the Command Bar opens in the CEF build, are not ported yet.
+  options, which wait for a product decision. Arbalete's toolbar, which the
+  Command Bar opens in the CEF build, is not ported yet.
 
 ## 29. The user agent (step 4)
 
@@ -1136,3 +1136,23 @@ downloads, Spaces, Boosts and archived tabs, opened from the sidebar's button an
 
 Not ported yet: the swipes that open and close the library; its slide; and what its Spaces ask of parts
 missing elsewhere too: a new Space, a Space's theme and its profile.
+
+## 35. History (step 4)
+
+Decided on 2026-12-10. Chrome keeps the history, and the app keeps none of its own on this engine.
+
+- **The Command Bar** lists the pages visited that answer what is typed, and with nothing typed the
+  sites visited most, as in the CEF build. A Little Arbalete window's bars list them too. The engine finds
+  the pages whose address or title holds the text, the 200 most visited (`find_history`), and the app ranks
+  them as the CEF build does (`arbalete_core::history::rank`).
+- **Not Chrome's own search** (`HistoryService::QueryHistory`): it finds the start of words only, so
+  "hub" misses GitHub, and reads the visits of each page found. This reads the table of addresses once,
+  on the history's own thread: about 40 ms for 60,000 pages. The open tabs wait for that answer, so
+  as not to jump as the pages join them: a large import under way, which that thread runs, delays both.
+- **The menu of the Back and Forward buttons** lists the page's own history (`page_history`).
+- **The icons** are those Chrome found, read from its database as in the CEF build, so both answers give
+  the profile's directory.
+- **Show History** opens Chrome's page, `chrome://history`, as in the CEF build.
+- **One Chrome profile** holds the history of every profile of the sidebar, until profiles are ported.
+
+The interface grows by `find_history` and `page_history`. No new patch.
