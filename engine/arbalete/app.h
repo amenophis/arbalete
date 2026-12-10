@@ -110,6 +110,11 @@ typedef struct {
   void (*open_window)(int32_t window);
   // Shows the developer tools of the page the window shows, or closes them, as Chrome's menu does.
   void (*toggle_devtools)(int32_t window);
+  // Shows the window's sidebar beside its page, or hides it, the page filling the window: the app
+  // then shows its own above the page.
+  void (*show_sidebar)(int32_t window, bool shown);
+  // Whether a page fills the window in full screen, as a video does.
+  bool (*in_page_full_screen)(int32_t window);
 } ArbaleteEngine;
 
 // What Chromium calls in the app.

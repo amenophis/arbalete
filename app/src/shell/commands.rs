@@ -90,7 +90,7 @@ fn run_command(command: Command) {
         (Command::Navigate(url), _) => navigate(&url_to_load(&url)),
         (Command::ToggleSidebar, _) => {
             let has_tab = STATE.with_borrow(|state| state.sidebar.displayed().selected.is_some());
-            set_sidebar(toggled(win().sidebar_mode.get(), has_tab));
+            set_sidebar(win().sidebar_mode.get().toggled(has_tab));
         }
         (Command::RevealSidebar, _)
             if win().sidebar_mode.get() == SidebarMode::Hidden && !page_full_screen() =>

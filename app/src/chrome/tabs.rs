@@ -20,6 +20,7 @@ use crate::command::{Command, MediaAction};
 use crate::engine::{self, ExtensionAction, Page, Window};
 use crate::menu::{self, Action};
 use crate::overlay::{self, Overlay};
+use crate::sidebar_mode::SidebarMode;
 use crate::sidebar_state::{Tree, favicon_url};
 use crate::ui;
 use arbalete_core::boosts;
@@ -82,6 +83,7 @@ struct Shown {
     view: View,
     front: Option<Page>,
     overlay: Option<Overlay>,
+    sidebar: SidebarMode,
 }
 
 /// What `open` is opening, or `take_little` moving, which the page is claimed for.
@@ -203,6 +205,7 @@ pub fn window_opened(window: Window, sidebar: *mut c_void) {
             view,
             front: None,
             overlay: None,
+            sidebar: SidebarMode::Shown,
         });
         app.view(window);
         app.focused = Some(window);
@@ -754,6 +757,9 @@ fn run_command(window: Window, command: Command) {
             | Command::OverlayHeight(_)
             | Command::MenuTargets { .. }
             | Command::PermissionPromptHeight(_)
+            // Nor is the pointer passing over the window's edge.
+            | Command::RevealSidebar
+            | Command::ConcealSidebar
     );
     let driven = with_mut(|app| {
         let driven = app.view(window);
@@ -789,7 +795,24 @@ fn run_command(window: Window, command: Command) {
         Command::Download(action, id) => crate::downloads_ui::command(action, id),
         Command::AnswerPermission(id, allow) => crate::permission_prompt::answer(id, allow),
         Command::PermissionPromptHeight(height) => crate::permission_prompt::height(window, height),
-        Command::ShowDownloads => ui::send(window, "arbalete:show-downloads", "null"),
+        Command::ToggleSidebar => set_sidebar(window, SidebarMode::toggled),
+        Command::RevealSidebar if !engine::in_page_full_screen(window) => {
+            set_sidebar(window, |mode, _| match mode {
+                SidebarMode::Hidden => SidebarMode::Revealed,
+                mode => mode,
+            });
+        }
+        Command::ConcealSidebar => set_sidebar(window, |mode, _| match mode {
+            SidebarMode::Revealed => SidebarMode::Hidden,
+            mode => mode,
+        }),
+        Command::ShowDownloads => {
+            set_sidebar(window, |mode, _| match mode {
+                SidebarMode::Hidden => SidebarMode::Shown,
+                mode => mode,
+            });
+            ui::send(window, "arbalete:show-downloads", "null");
+        }
         Command::Peek(_) | Command::ClosePeek | Command::PeekPage(_) => {
             crate::peek::command(window, command);
         }
@@ -1844,8 +1867,24 @@ fn send_state() {
             state_json(app)
         });
         ui::send(window, "arbalete:state", &state.to_string());
+        set_sidebar(window, SidebarMode::beside);
     }
     with_mut(|app| app.view(focused));
+}
+
+/// Moves the window's sidebar to the mode `to` tells, from its own and whether a tab shows.
+fn set_sidebar(window: Window, to: impl FnOnce(SidebarMode, bool) -> SidebarMode) {
+    let moved = with_mut(|app| {
+        app.view(window);
+        let has_tab = app.sidebar.displayed().selected.is_some();
+        let shown = app.open.iter_mut().find(|shown| shown.window == window)?;
+        let mode = to(shown.sidebar, has_tab);
+        (std::mem::replace(&mut shown.sidebar, mode) != mode).then_some(mode)
+    });
+    if let Some(mode) = moved {
+        engine::show_sidebar(window, mode == SidebarMode::Shown);
+        ui::float_sidebar(window, mode);
+    }
 }
 
 /// The state the interface decodes (`AppState` in app/macos/Models.swift), of what this engine

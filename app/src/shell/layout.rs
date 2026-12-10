@@ -268,16 +268,6 @@ fn slide_duration(from: SidebarMode, to: SidebarMode) -> u32 {
     }
 }
 
-/// The mode the sidebar toggle leads to. A Space without a tab shows an empty panel, which has
-/// nothing to grow into: the sidebar floats beside it instead of hiding.
-pub(super) fn toggled(mode: SidebarMode, has_tab: bool) -> SidebarMode {
-    match mode {
-        SidebarMode::Shown if has_tab => SidebarMode::Hidden,
-        SidebarMode::Shown => SidebarMode::Floating,
-        _ => SidebarMode::Shown,
-    }
-}
-
 /// Moves the card, and the revealed sidebar while it docks, one frame further, until the slide
 /// ends.
 fn step_slide() {
@@ -356,14 +346,12 @@ pub(super) fn place_card() {
     float_beside_empty_card();
 }
 
-/// Like Arc's, beside an empty Space's panel, the hidden sidebar floats, which has nothing to
-/// give the room to; once a tab shows, it hides again.
+/// Floats the hidden sidebar beside an empty Space's panel.
 fn float_beside_empty_card() {
-    let empty = STATE.with_borrow(|state| state.sidebar.displayed().selected.is_none());
-    match win().sidebar_mode.get() {
-        SidebarMode::Hidden | SidebarMode::Revealed if empty => set_sidebar(SidebarMode::Floating),
-        SidebarMode::Floating if !empty => set_sidebar(SidebarMode::Hidden),
-        _ => {}
+    let has_tab = STATE.with_borrow(|state| state.sidebar.displayed().selected.is_some());
+    let mode = win().sidebar_mode.get();
+    if mode.beside(has_tab) != mode {
+        set_sidebar(mode.beside(has_tab));
     }
 }
 
@@ -645,20 +633,6 @@ mod tests {
         width: 1000,
         height: 600,
     };
-
-    #[test]
-    fn the_toggle_hides_the_sidebar_beside_a_page_and_floats_it_beside_an_empty_panel() {
-        assert_eq!(toggled(SidebarMode::Shown, true), SidebarMode::Hidden);
-        assert_eq!(toggled(SidebarMode::Shown, false), SidebarMode::Floating);
-        for mode in [
-            SidebarMode::Hidden,
-            SidebarMode::Revealed,
-            SidebarMode::Floating,
-        ] {
-            assert_eq!(toggled(mode, true), SidebarMode::Shown);
-            assert_eq!(toggled(mode, false), SidebarMode::Shown);
-        }
-    }
 
     #[test]
     fn the_sidebar_slides_quickly_and_floats_beside_an_empty_panel_at_once() {

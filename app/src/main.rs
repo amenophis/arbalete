@@ -26,6 +26,7 @@ mod permissions;
 mod popup_menu;
 mod settings;
 mod shell;
+mod sidebar_mode;
 mod sidebar_state;
 mod strings;
 #[cfg(target_os = "macos")]
