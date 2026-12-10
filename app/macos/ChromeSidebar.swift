@@ -4,7 +4,7 @@ import SwiftUI
 import WebKit
 
 // The interface of a window on the //chrome engine (decision 0020, step 4): the CEF build's
-// sidebar, SidebarView, over the column Chrome keeps for its vertical tabs, and its Command Bar,
+// sidebar, SidebarView, in the view the engine's window keeps for it, and its Command Bar,
 // permission prompt and Boost editor above the page, with their events and commands
 // (app/src/chrome/ui.rs).
 // The rest of the window's interface (MainWindow, Panes) is not ported.
@@ -12,7 +12,7 @@ import WebKit
 /// A window's interface.
 @MainActor private struct ChromeWindow {
     let model: AppModel
-    /// The view Chromium keeps over the column for the sidebar.
+    /// The view the window keeps for the sidebar, beside the page.
     let column: NSView
     let commandBar: CommandBar
     let permissionPrompt: PermissionPrompt
@@ -283,9 +283,9 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
     }
 }
 
-/// Holds the docked sidebar while it shows the library, wider than the column, which Chrome keeps
-/// under 400 points: over the edge of the page, or over all of it but a strip for the Spaces. The
-/// CEF build moves the page aside instead. Floats the sidebar too, as wide.
+/// Holds the docked sidebar while it shows the library, wider than the column: over the edge of the
+/// page, or over all of it but a strip for the Spaces. The CEF build moves the page aside instead.
+/// Floats the sidebar too, as wide.
 @MainActor private final class LibraryPanel: BackdropView {
     /// How much wider than the sidebar the library is, and the page's strip its Spaces leave
     /// (LIBRARY_WIDTH and LIBRARY_STRIP in the CEF build's app/src/shell).
@@ -533,7 +533,7 @@ public func chromeSurface(
 }
 
 /// Shows the sidebar of the window `window` above its page, the CEF build's, or the strip that
-/// reveals it along the window's left edge; or neither, once it is docked in Chrome's column.
+/// reveals it along the window's left edge; or neither, once it is docked in its column.
 @_cdecl("arbalete_ui_chrome_float_sidebar")
 public func chromeFloatSidebar(_ window: Int32, _ docked: Bool, _ floating: Bool, _ revealed: Bool) {
     MainActor.assumeIsolated {

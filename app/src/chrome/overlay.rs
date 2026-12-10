@@ -1,4 +1,4 @@
-//! The Command Bar on //chrome (decision 0020, step 4), above the page in Chrome's window
+//! The Command Bar on //chrome (decision 0020, step 4), above the page
 //! (app/macos/ChromeSidebar.swift): it opens an address or a search in a new tab, edits the shown
 //! tab's address, and switches to an open tab, as the CEF build's does (app/src/shell/overlay.rs).
 //! Chrome's keys for a new tab and for its address open it.

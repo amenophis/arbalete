@@ -1,0 +1,23 @@
+--- a/chrome/browser/ui/views/frame/browser_window_factory.cc
++++ b/chrome/browser/ui/views/frame/browser_window_factory.cc
+@@ -4,6 +4,7 @@
+ 
+ #include <memory>
+ 
++#include "arbalete/browser/arbalete_window.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/ui/browser_window_deleter.h"
+ #include "chrome/browser/ui/fullscreen/browser_window_fullscreen_controller.h"
+@@ -38,6 +39,12 @@ BrowserWindow::CreateBrowserWindow(BrowserWindowInterface* browser,
+         new WebUIBrowserWindow(browser));
+   }
+ 
++  // Arbalete's own window, in place of Chrome's.
++  if (arbalete::IsArbaleteWindow(browser)) {
++    return std::unique_ptr<BrowserWindow, BrowserWindowDeleter>(
++        arbalete::CreateFrameWindow(browser));
++  }
++
+ #if defined(USE_AURA)
+   // Avoid generating too many occlusion tracking calculation events before this
+   // function returns. The occlusion status will be computed only once once this

@@ -690,6 +690,9 @@ opens another app (Chrome's external protocol dialog), the site controls, and th
 
 ## 15. Split View (step 4)
 
+> Changed by section 37: the engine lays out every page itself, the active one included, and the patch
+> below is gone.
+
 Arbalete's split holds up to four pages, side by side or one above the other, as Arc's does. Chrome's own
 split holds two (`TabStripModel` checks for one or two tabs, and `MultiContentsView` has a start view and an
 end view), so it is turned off (`kSplitViewDragAndDropEnabled`, which a link dropped on the page's edge
@@ -945,6 +948,8 @@ any app.
 
 ## 27. DevTools (step 4)
 
+> Changed by section 37: each pane of a split docks its own page's DevTools.
+
 Chrome's own `DevToolsWindow` docks into the page's place, which the engine lays out (section
 15). Chrome's menu, its keys and the page's "Inspect" open it.
 
@@ -1063,6 +1068,8 @@ sidebar changed out of the user's commands.
 
 ## 32. Hiding the sidebar (step 4)
 
+> Changed by section 37: the window and the sidebar's place in it are ours, and the patch below is gone.
+
 Decided on 2026-12-10. The sidebar hides and shows as in the CEF build: ⌘S, its button or the
 Command Bar hides it, the window's left edge then reveals it above the page, and beside an empty
 Space it floats instead of hiding. Both engines share these rules (`app/src/sidebar_mode.rs`).
@@ -1178,3 +1185,54 @@ the sidebar, the icon picker and the theme picker (`app/macos/SpaceDraft.swift`,
 Not ported yet: the swipe past the last Space, which creates one; and a Space's profile, as one Chrome
 profile holds them all for now: the form, the menu and the library name it, but picking another does
 nothing.
+
+## 37. Arbalete's own window (step 4)
+
+Decided on 2026-12-10. Replaces option C of section 2 by its fallback, B, for the main window.
+
+A Space has a profile, and a window shows Spaces of several profiles. A Chromium `Browser`, its tabs and its
+`BrowserView` belong to one profile for life, so Chrome's window cannot show two. Arc answers with one window
+of its own, and behind it a browser per profile, made as a Space needs it. We do the same: the window is
+Arbalete's, hosts the pages itself, and no Chrome window exists. This section covers the window, with one
+profile. Several profiles come next.
+
+**Why not one Chrome window per profile, swapped as the Space changes?** Two windows to keep at the same
+place, size, desktop and full screen, and a swap the user sees.
+
+**The window** (`engine/arbalete/browser/arbalete_frame.mm`) is a Views window, so Chrome's own bubbles and
+dialogs attach to it. It has the sidebar's view, the pages' room, and nothing else of Chrome's window. Chromium
+already lets a browser live without a `BrowserView`, for its WebUI browser, so most of Chrome copes:
+
+- **The pages** are in Chrome's own page view (`ContentsWebView`), with its status bubble and its page for a
+  crash. One pane shows the active page, and a split has one per page. Each pane docks its page's DevTools.
+- **Full screen** reuses the WebUI browser's, with Chrome's bubble that tells how to leave it.
+- **The find bar** is Chrome's, at the top right of the active page. **Infobars** are above the pages.
+- **Chrome's bubbles that hang from its toolbar**, like a password's, hang from the room's top right corner.
+- **Keys**: the menu's go through the menu, as in Chrome's window. An extension's keys still run its
+  commands, and the key of its action opens its popup beside the sidebar, which Chrome's toolbar did.
+
+**Little Arbalete windows, incognito windows and pop-ups stay Chrome's.** They have one profile.
+
+**Patches**: three go, seven come, so the engine carries 22 instead of 18.
+
+| Patch | Why |
+|---|---|
+| `04-browser_window_factory-cc.patch` | Chrome makes our window instead of its own |
+| `05-browser_window_features-cc.patch` | The browser's features take their focus manager, full screen and find bar from it |
+| `17-sad_tab_controller-cc.patch` | A crashed page looks for the `BrowserView` and stops the browser without one |
+| `19-devtools_ui_controller-cc.patch` | DevTools that dock ask us for their place |
+| `20-toast_controller-cc.patch` | Chrome's toasts, like that of a link copied, look for its window's views and stop the browser without them |
+| `21-storage_pressure_bubble_view-cc.patch` | The warning of a full disk crashes without a `BrowserView`: it does not show |
+| `22-browser_commands-cc.patch` | Closing a tab that an extension pinned does the same: it now asks the window for its key |
+| Gone: `browser_view`, `multi_contents_view`, `browser_view_layout_delegate_impl` | They bent Chrome's window to ours |
+
+**What it costs.** Chrome code that asks for the `BrowserView` gets none. Most of it checks, and does nothing.
+Some does not and crashes the browser, like the four places patched above. The others found are out of reach:
+they need Google's own build, its updater or a company's policy. An upstream change can add one, so each
+Chromium update must look for new calls to `GetBrowserViewForBrowser` and run the features above, a crashed page
+and a link copied included.
+
+Not done: Chrome's side panel, its tab search, its sharing, its zoom and bookmark bubbles and its feature tips
+have no place to show. The page is flush with the sidebar, without Arc's margins in the Space's color.
+
+No new call in the C interface.

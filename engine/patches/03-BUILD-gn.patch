@@ -1,12 +1,12 @@
-diff --git a/chrome/browser/ui/browser_window/internal/BUILD.gn b/chrome/browser/ui/browser_window/internal/BUILD.gn
-index 1168a108e2..5cda07851b 100644
 --- a/chrome/browser/ui/browser_window/internal/BUILD.gn
 +++ b/chrome/browser/ui/browser_window/internal/BUILD.gn
-@@ -66,6 +66,9 @@ source_set("internal") {
+@@ -66,6 +66,11 @@ source_set("internal") {
        "create_browser_window_non_android.cc",
        "desktop_browser_window_capabilities.cc",
        "embedder_browser_window_features.cc",
 +      "//arbalete/app.h",
++      "//arbalete/browser/arbalete_frame.h",
++      "//arbalete/browser/arbalete_frame.mm",
 +      "//arbalete/browser/arbalete_window.h",
 +      "//arbalete/browser/arbalete_window.mm",
        "global_browser_collection_platform_delegate_non_android.cc",

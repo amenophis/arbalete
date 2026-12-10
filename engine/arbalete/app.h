@@ -142,8 +142,7 @@ typedef struct {
 // Once, before the first window. `engine` outlives the app.
 void arbalete_engine_start(const ArbaleteEngine* engine);
 
-// The window opened. `sidebar`, an NSView, covers the column Chrome keeps for its vertical tabs,
-// and lives as long as the window.
+// The window opened. `sidebar`, an NSView beside the page, lives as long as the window.
 void arbalete_engine_window_opened(int32_t window, void* sidebar);
 void arbalete_engine_window_closed(int32_t window);
 // The window's keys ask for a command of the app's interface, by its name
