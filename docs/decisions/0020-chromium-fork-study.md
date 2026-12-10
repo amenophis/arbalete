@@ -1028,6 +1028,12 @@ Decided on 2026-12-09: this engine's app takes the CEF build's identity now, so 
   Arbalete ships without them on purpose.
   The first flag also turns off Chromium's help bubbles and its offer to install the app when it
   runs from its disk image.
+- **After a crash**: Chromium offers to restore the session in a bubble anchored to its menu
+  button. Arbalete hides that button, so showing the bubble crashed Chromium, again at every launch.
+  The same patch gives the browser process `--hide-crash-restore-bubble`, as Arbalete restores its own
+  tabs. Chromium then takes the launch for a normal one: the session cookies not used since go after a
+  minute. The app's window tells Chromium the crash is known, as closing the bubble did, else every
+  later launch would count as one after a crash.
 
 A development bundle of this engine and one of the CEF build share an identifier, so only one of
 them should be installed or registered as the default browser at a time; they share their
