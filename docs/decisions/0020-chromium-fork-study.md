@@ -1055,3 +1055,25 @@ build, from the app's model rather than Chrome's:
 No new patch nor call in the C interface. Not ported yet: the history of a tab reopened, whose page
 loads afresh (the CEF build keeps the page for a while), and putting back a deleted Space once the
 sidebar changed out of the user's commands.
+
+## 32. Hiding the sidebar (step 4)
+
+Decided on 2026-12-10. The sidebar hides and shows as in the CEF build: ⌘S, its button or the
+Command Bar hides it, the window's left edge then reveals it above the page, and beside an empty
+Space it floats instead of hiding. Both engines share these rules (`app/src/sidebar_mode.rs`).
+
+- **The column goes, rather than collapses.** Chrome's own collapsed vertical tabs keep a rail of
+  icons, and expand on hover over it: not Arc's. Chromium can already lay a window out without the
+  column, as it does for a page in full screen: `17-browser_view_layout_delegate_impl-cc.patch` has
+  it do so while the app hides the sidebar (`IsSidebarHidden`).
+- **The floating sidebar is the CEF build's** (`SidebarHost` in `Window.swift`), above the page. One
+  view moves between it and the column, so the sidebar keeps its state.
+- **Two calls** in the C interface: `show_sidebar`, and `in_page_full_screen`, as the window's edge
+  reveals nothing over a video in full screen.
+- **⌘S** is a menu item's, Toggle Sidebar, rather than taken in the window as ⌘W is: the page gets it
+  first, so a document editor saves. Chrome's item that saves a page stays, without its key, which
+  still saves in a window without a sidebar.
+
+Not ported yet: the slides of the sidebar and the page, which move at once; resizing the sidebar; the
+toast that tells of a tab opened behind while the sidebar is hidden; a second ⌘S taking the key back
+from a page that keeps it, which comes with the shortcuts' settings.
