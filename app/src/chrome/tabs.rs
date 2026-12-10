@@ -21,7 +21,7 @@ use crate::engine::{self, ExtensionAction, Page, Window};
 use crate::menu::{self, Action};
 use crate::overlay::{self, Overlay};
 use crate::sidebar_mode::SidebarMode;
-use crate::sidebar_state::{Tree, favicon_url};
+use crate::sidebar_state::{Tree, favicon_url, page_icons};
 use crate::ui;
 use arbalete_core::boosts;
 use arbalete_core::easel;
@@ -813,7 +813,7 @@ pub fn command(window: Window, command: Command) {
 }
 
 /// Now, in milliseconds since the Unix epoch.
-fn now() -> u64 {
+pub fn now() -> u64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.map_or(0, |since| since.as_millis().try_into().unwrap_or_default())
 }
@@ -1158,6 +1158,8 @@ fn run_command(window: Window, command: Command) {
         // The shown page's; Chrome's own keys for them act on its active tab, the same page.
         Command::Back => with(App::shown).map_or((), |page| page.go(-1)),
         Command::Forward => with(App::shown).map_or((), |page| page.go(1)),
+        Command::HistoryMenu { forward } => show_history_menu(window, forward),
+        Command::ShowHistory => self::command(window, Command::Open("chrome://history".into())),
         Command::GoInHistory(offset) => with(App::shown).map_or((), |page| page.go(offset)),
         Command::Reload => with(App::shown).map_or((), |page| page.reload(false)),
         Command::ForceReload => with(App::shown).map_or((), |page| page.reload(true)),
@@ -1165,7 +1167,7 @@ fn run_command(window: Window, command: Command) {
         Command::ShowOverlay => show_overlay(window, false),
         Command::EditUrl => show_overlay(window, true),
         Command::HideOverlay => hide_overlay(window),
-        Command::SearchOverlay(text) => with(|app| overlay::search(window, &app.sidebar, &text)),
+        Command::SearchOverlay(text) => overlay::search(window, "overlay", &text),
         Command::OverlayHeight(height) => {
             let shown = with_mut(|app| {
                 let overlay = app.overlay.as_mut()?;
@@ -1197,7 +1199,7 @@ fn run_command(window: Window, command: Command) {
         }
         Command::NewLittle(Some(url)) => crate::little::open_link(&url),
         Command::OpenInLittle(url) => crate::little::open(window, &url),
-        Command::SearchLittle(text) => crate::little::search(window, "little", &text),
+        Command::SearchLittle(text) => overlay::search(window, "little", &text),
         Command::NewEasel => {
             let tab = update(|app| {
                 let number = crate::easels::new_number(&app.sidebar)?;
@@ -1398,12 +1400,34 @@ fn tell_closed(window: Window, what: &str, count: usize) {
     }
 }
 
+/// Lists the shown page's earlier pages, or its later ones, under the button right-clicked, as the
+/// CEF build does.
+fn show_history_menu(window: Window, forward: bool) {
+    let Some(page) = with(App::shown) else {
+        return;
+    };
+    page.history(move |chromium, pages| {
+        let Some(current) = pages.iter().position(|page| page["offset"] == 0) else {
+            return;
+        };
+        let pages: Vec<_> = pages
+            .iter()
+            .map(|page| [&page["url"], &page["title"]].map(|of| of.as_str().unwrap_or_default()))
+            .map(|[url, title]| (url.to_string(), title.to_string()))
+            .collect();
+        let profile = with(|app| app.sidebar.displayed().profile);
+        let icon = page_icons(profile, profile_dir(profile), chromium);
+        let detail = crate::menu::history(&pages, current, forward, icon);
+        ui::send(window, "arbalete:history", &detail.to_string());
+    });
+}
+
 /// Shows the Command Bar, empty to open a tab or holding the shown tab's address to edit it.
 fn show_overlay(window: Window, edit: bool) {
     let overlay = with(|app| overlay::show(window, &app.sidebar, edit));
     with_mut(|app| app.overlay = Some(overlay));
-    // Like Arc's, an empty bar lists what it would open: no history yet on //chrome.
-    with(|app| overlay::search(window, &app.sidebar, ""));
+    // Like Arc's, an empty bar lists the sites visited most.
+    overlay::search(window, "overlay", "");
 }
 
 /// Hides the Command Bar, the page taking the keyboard back.

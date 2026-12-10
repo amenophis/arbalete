@@ -5,7 +5,7 @@
 use arbalete_core::favicon;
 use arbalete_core::sidebar::{NodeId, NodeKind, ProfileId, Sidebar, Space, Tab};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The UI is served by the app itself under this origin, of its own scheme (app/src/scheme.rs).
 pub const UI_ORIGIN: &str = "arb://ui/";
@@ -189,6 +189,21 @@ pub fn icon_url(profile: ProfileId, source: &str) -> String {
         "{UI_ORIGIN}favicon/{profile}/{}",
         favicon::file_name(source)
     )
+}
+
+/// Where the UI loads a page's icon from, for a list of history pages of `profile`: the one
+/// Chromium found for it or its site (`favicon::chromium` of `found`, the directory of Chromium's
+/// own data), cached in the profile's directory `dir`, or none without one.
+pub fn page_icons(
+    profile: ProfileId,
+    dir: Option<PathBuf>,
+    found: &Path,
+) -> impl Fn(&str) -> Option<String> {
+    let chromium = favicon::chromium(found);
+    move |url| {
+        let source = favicon::of_page(dir.as_deref()?, chromium.as_ref()?, url)?;
+        Some(icon_url(profile, &source))
+    }
 }
 
 /// The cached icon a UI path names (favicon_url), in the profile's directory `profile_dir` gives;

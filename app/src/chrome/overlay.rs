@@ -3,13 +3,13 @@
 //! tab's address, and switches to an open tab, as the CEF build's does (app/src/shell/overlay.rs).
 //! Chrome's keys for a new tab and for its address open it.
 //!
-//! Not ported yet: history pages, the search engine's suggestions, the tab switcher and a Little
-//! Arbalete window's bar.
+//! Not ported yet: the search engine's suggestions and the tab switcher.
 
-use crate::command_bar::{OVERLAY_ROW, frame, open_tabs};
-use crate::engine::Window;
-use crate::sidebar_state::favicon_url;
+use crate::command_bar::{OVERLAY_ROW, frame, open_tabs, page_candidates, results};
+use crate::engine::{self, Window};
+use crate::sidebar_state::{favicon_url, page_icons};
 use crate::ui;
+use arbalete_core::history::rank;
 use arbalete_core::sidebar::{NodeKind, Sidebar};
 use serde_json::json;
 
@@ -68,20 +68,26 @@ pub fn place(window: Window, overlay: Option<Overlay>) {
     ui::place(window, "overlay", frame);
 }
 
-/// Sends the Command Bar the open tabs whose address or title holds `text`.
-pub fn search(window: Window, sidebar: &Sidebar, text: &str) {
-    let tabs: Vec<_> = open_tabs(sidebar, text)
-        .iter()
-        .map(|(id, tab, profile)| {
-            let favicon = favicon_url(*profile, tab);
-            json!({ "id": id, "url": tab.url, "title": tab.label(), "favicon": favicon })
-        })
-        .collect();
-    // The site the text names, which Tab searches, and every site, as in the CEF build.
-    let sites = crate::tabs::settings().site_searches;
-    let engines = arbalete_core::search::engine_sites();
-    let site = arbalete_core::search::find(&engines, text)
-        .or_else(|| arbalete_core::search::find(&sites, text));
-    let detail = json!({ "text": text, "tabs": tabs, "pages": [], "site": site, "sites": sites, "engines": engines });
-    ui::send_surface(window, "overlay", "arbalete:results", &detail.to_string());
+/// Gives the Command Bar of `surface` its results for `text`: the pages of the history that answer
+/// it best, and the open tabs for the main one. A bar that opens a Little Arbalete window, or
+/// edits one's address, has no tab to switch to.
+pub fn search(window: Window, surface: &'static str, text: &str) {
+    let typed = text.to_string();
+    // Before the history answers, as the app may view another window by then.
+    let (tabs, profile) = crate::tabs::with_sidebar(|sidebar| {
+        let tabs = (surface == "overlay").then(|| open_tabs(sidebar, text));
+        (tabs.unwrap_or_default(), sidebar.displayed().profile)
+    });
+    engine::find_history(window, text.trim(), move |chromium, visited| {
+        let limit = page_candidates(&typed);
+        let pages = rank(visited, typed.trim(), limit, crate::tabs::now() as i64);
+        let icon = page_icons(profile, crate::tabs::profile_dir(profile), chromium);
+        let sites = crate::tabs::settings().site_searches;
+        let detail = results(&typed, &tabs, pages, &sites, str::to_string, icon).to_string();
+        if surface == "command" {
+            ui::send_little(window, "arbalete:results", &detail);
+        } else {
+            ui::send_surface(window, surface, "arbalete:results", &detail);
+        }
+    });
 }

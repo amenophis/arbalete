@@ -18,9 +18,6 @@ const SWITCHER_MARGIN: i32 = 40;
 /// before without it.
 const SWITCHER_DELAY_MS: i64 = 100;
 
-/// The history pages the Command Bar shows for a text, at most.
-const OVERLAY_PAGES: usize = 5;
-
 /// Puts a tab first among the tabs selected last, which the tab switcher lists.
 pub(super) fn remember(recent: &mut Vec<NodeId>, tab: NodeId) {
     recent.retain(|&id| id != tab);
@@ -244,7 +241,6 @@ fn place_overlay_by(bounds: impl FnOnce(Size) -> Rect) {
 /// Space's profile history pages, best first, whose address or title holds `text`, and the site
 /// it names, which Tab searches.
 pub(super) fn search_overlay(text: &str, surface: &'static str) {
-    let wanted = text.trim().to_lowercase();
     let (tabs, profile) = STATE.with_borrow(|state| {
         let sidebar = &state.sidebar;
         (
@@ -252,51 +248,16 @@ pub(super) fn search_overlay(text: &str, surface: &'static str) {
             sidebar.displayed().profile,
         )
     });
-    // Nothing typed, like Arc's: the sites visited most, one page each.
     let pages = with_history(profile, |history| {
-        let limit = if wanted.is_empty() { 8 } else { 1 }
-            * (OVERLAY_PAGES + crate::command_bar::OVERLAY_TABS);
+        let limit = crate::command_bar::page_candidates(text);
         history.suggest(text.trim(), limit, now())
     })
     .and_then(Result::ok)
     .unwrap_or_default();
-    let pages: Vec<_> = if wanted.is_empty() {
-        let mut sites = std::collections::HashSet::new();
-        pages
-            .into_iter()
-            .filter(|page| sites.insert(site(&page.url).trim_start_matches("www.").to_string()))
-            .collect()
-    } else {
-        pages
-    };
-    // Like Arc's, each page shows its site's icon: the one Chromium found, if any.
-    let chromium = favicon::chromium(&profile_dir(profile));
-    let pages: Vec<_> = pages
-        .iter()
-        .filter(|page| tabs.iter().all(|(_, tab, _)| tab.url != page.url))
-        .take(OVERLAY_PAGES)
-        .map(|page| {
-            let icon = chromium
-                .as_ref()
-                .and_then(|db| favicon::of_page(&profile_dir(profile), db, &page.url));
-            let favicon = icon.map(|source| icon_url(profile, &source));
-            json!({ "url": shown_url(&page.url), "title": page.title, "favicon": favicon })
-        })
-        .collect();
-    let tabs: Vec<_> = tabs
-        .iter()
-        .map(|(id, tab, profile)| {
-            let favicon = favicon_url(*profile, tab);
-            json!({ "id": id, "url": shown_url(&tab.url), "title": tab.label(), "favicon": favicon })
-        })
-        .collect();
-    // Like Arc's, the site it names, which Tab searches, and every site, which its chip's menu
-    // changes to: the sites first, then the search engines.
+    let dir = profile_dir(profile);
+    let icon = page_icons(profile, Some(dir.clone()), &dir);
     let sites = app_settings().site_searches;
-    let engines = arbalete_core::search::engine_sites();
-    let site = arbalete_core::search::find(&engines, text)
-        .or_else(|| arbalete_core::search::find(&sites, text));
-    let detail = json!({ "text": text, "tabs": tabs, "pages": pages, "site": site, "sites": sites, "engines": engines });
+    let detail = crate::command_bar::results(text, &tabs, pages, &sites, shown_url, icon);
     send_surface(surface, "arbalete:results", &detail.to_string());
     suggest(profile, text, surface);
 }

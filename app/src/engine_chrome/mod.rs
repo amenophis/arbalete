@@ -2,7 +2,9 @@
 //! `arbalete_engine_*` functions, and the app calls Chromium back through the [`Engine`] it gets
 //! at startup. The C side is `engine/arbalete/app.h`; everything runs on the UI thread.
 
+use arbalete_core::history::{CANDIDATES, Entry};
 use std::ffi::{CStr, CString, c_char, c_void};
+use std::path::Path;
 use std::sync::OnceLock;
 
 /// What the app calls in Chromium: `ArbaleteEngine` in `engine/arbalete/app.h`.
@@ -53,6 +55,40 @@ pub struct Engine {
     in_page_full_screen: unsafe extern "C" fn(window: i32) -> bool,
     apply_settings: unsafe extern "C" fn(warn: bool, suspend: bool),
     keep_awake: unsafe extern "C" fn(window: i32, site: *const c_char, on: bool),
+    find_history: unsafe extern "C" fn(
+        window: i32,
+        text: *const c_char,
+        count: i32,
+        answer: HistoryAnswer,
+        context: *mut c_void,
+    ),
+    page_history: unsafe extern "C" fn(page: i32, answer: HistoryAnswer, context: *mut c_void),
+}
+
+/// `ArbaleteHistoryAnswer` in `engine/arbalete/app.h`.
+type HistoryAnswer =
+    unsafe extern "C" fn(context: *mut c_void, profile: *const c_char, pages: *const c_char);
+
+/// Who waits for such an answer: the profile's directory, and the list.
+type HistoryWaiter = Box<dyn FnOnce(&Path, Vec<serde_json::Value>)>;
+
+/// Hands the answer to its waiter, the `Box<HistoryWaiter>` `context` points to.
+unsafe extern "C" fn answer_history(
+    context: *mut c_void,
+    profile: *const c_char,
+    pages: *const c_char,
+) {
+    let waiter = unsafe { Box::from_raw(context.cast::<HistoryWaiter>()) };
+    let (profile, pages) = unsafe { (text(profile), text(pages)) };
+    waiter(
+        Path::new(&profile),
+        serde_json::from_str(&pages).unwrap_or_default(),
+    );
+}
+
+fn history_waiter(waiter: impl FnOnce(&Path, Vec<serde_json::Value>) + 'static) -> *mut c_void {
+    let waiter: HistoryWaiter = Box::new(waiter);
+    Box::into_raw(Box::new(waiter)).cast()
 }
 
 static ENGINE: OnceLock<&'static Engine> = OnceLock::new();
@@ -259,6 +295,25 @@ pub fn import_history(window: Window, json: &str) {
     }
 }
 
+/// Hands `found` the directory of `window`'s profile and the pages it visited whose address or
+/// title holds `text`, the most visited, for `rank` to pick the best.
+pub fn find_history(window: Window, text: &str, found: impl FnOnce(&Path, Vec<Entry>) + 'static) {
+    let Ok(text) = CString::new(text) else {
+        return;
+    };
+    let waiter = history_waiter(|profile, pages| {
+        let entry = |page: &serde_json::Value| Entry {
+            url: page["url"].as_str().unwrap_or_default().into(),
+            title: page["title"].as_str().unwrap_or_default().into(),
+            visit_count: page["visits"].as_i64().unwrap_or_default(),
+            last_visit: page["last"].as_f64().unwrap_or_default() as i64,
+        };
+        found(profile, pages.iter().map(entry).collect());
+    });
+    let count = CANDIDATES as i32;
+    unsafe { (engine().find_history)(window.0, text.as_ptr(), count, answer_history, waiter) };
+}
+
 /// Closes `window`'s Peek and its page, which then reports it went.
 pub fn close_peek(window: Window) {
     unsafe { (engine().close_peek)(window.0) };
@@ -285,6 +340,12 @@ impl Page {
     /// Whether the page's history has an entry `offset` away.
     pub fn can_go(self, offset: i32) -> bool {
         unsafe { (engine().page_can_go)(self.0, offset) }
+    }
+
+    /// Hands `found` the directory of the page's profile and the page's history, in order: each
+    /// entry's "url", "title" and "offset" from the current one.
+    pub fn history(self, found: impl FnOnce(&Path, Vec<serde_json::Value>) + 'static) {
+        unsafe { (engine().page_history)(self.0, answer_history, history_waiter(found)) };
     }
 
     /// Reloads the page, from the network rather than its cache if `bypass_cache`.
