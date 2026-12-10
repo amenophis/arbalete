@@ -18,28 +18,35 @@ SPARKLE_PATH = "{{env.HOME}}/sparkle/2.10.1"
 # Monaco, the Boosts' code editor (app/editor), in a folder named by its version.
 MONACO_PATH = "{{env.HOME}}/monaco/0.57.0"
 
-# CEF's version, the cef crate's in the workspace's Cargo.toml, picks the CEF to download and the
-# bundling tool to install. The official CEF leaves out Chromium's proprietary codecs (H.264, AAC),
-# which sites like Twitch need: amenophis/cef-codecs builds the same CEF with them.
+# The amenophis/cef-codecs release named in the workspace's Cargo.toml picks the CEF to download, and
+# the cef crate there the bundling tool to install. The official CEF leaves out Chromium's proprietary
+# codecs (H.264, AAC), which sites like Twitch need: amenophis/cef-codecs builds the same CEF with them.
 [tasks.cef]
 description = "Download CEF, with Chromium's proprietary codecs, to CEF_PATH"
 run = """
-# The crate 156.0.0+156.0.7 takes CEF 156.0.7, named in full in CEF's index.
-cef=$(sed -n '/^name = "cef"$/{n;s/^version = ".*+\\(.*\\)"/\\1/p;}' Cargo.lock)
 release=$(sed -n 's/^cef-codecs = "\\(.*\\)"$/\\1/p' Cargo.toml)
-case $release in cef-$cef-codecs.*) ;; *) echo "amenophis/cef-codecs' $release is not a build of CEF $cef, which the cef crate takes" >&2; exit 1 ;; esac
+cef=$(echo "$release" | sed -n 's/^cef-\\(.*\\)-codecs.*$/\\1/p')
+# The crate 156.7.0+156.0.31 takes CEF 156.0.31, and any build of its branch, whose C API stays the
+# same: the crate moves with a new major only (.github/workflows/cef-crate.yml).
+crate=$(sed -n '/^name = "cef"$/{n;s/^version = ".*+\\(.*\\)"/\\1/p;}' Cargo.lock)
+[ "${cef%%.*}" = "${crate%%.*}" ] || { echo "amenophis/cef-codecs' $release is not on the major of CEF $crate, which the cef crate takes" >&2; exit 1; }
 # CEF_PATH names the release it holds, to download only a new one.
 [ "$(cat "$CEF_PATH/cef-codecs" 2>/dev/null)" = "$release" ] && exit 0
 version=$(sed -n 's/^cef = "=\\(.*\\)"/\\1/p' Cargo.toml)
 cargo install --locked export-cef-dir --version "=$version"
-name=$(curl -fsSL https://cef-builds.spotifycdn.com/index.json | grep -o "cef_binary_$cef+[^\\"]*_macosarm64_minimal.tar.bz2" | head -1)
-[ -n "$name" ] || { echo "CEF $cef is not in CEF's index" >&2; exit 1; }
+# Named in full in CEF's index: 156.0.31+ge603d97+chromium-156.0.8078.100.
+full=$(curl -fsSL https://cef-builds.spotifycdn.com/index.json | grep -o "\\"cef_version\\": *\\"$cef+[^\\"]*\\"" | head -1 | sed 's/.*: *"//; s/"$//')
+[ -n "$full" ] || { echo "CEF $cef is not in CEF's index" >&2; exit 1; }
+name="cef_binary_${full}_macosarm64_minimal.tar.bz2"
 url="https://github.com/amenophis/cef-codecs/releases/download/$release/$(echo "$name" | sed 's/+/%2B/g')"
 download=$(mktemp -d)
 curl -fsSL -o "$download/$name" "$url" && curl -fsSL -o "$download/$name.sha256" "$url.sha256" ||
   { echo "amenophis/cef-codecs has no release $release: build it there first (its README)." >&2; exit 1; }
 (cd "$download" && shasum -a 256 -c "$name.sha256")
 export-cef-dir --force --archive "$download/$name" "$CEF_PATH"
+# The crate's build script refuses a CEF newer than its own, even on its branch, and would download
+# the official one, without the codecs: archive.json, which only that check reads, names the crate's.
+perl -pi -e "s/cef_binary_\\Q$cef\\E\\+/cef_binary_$crate+/" "$CEF_PATH/archive.json"
 echo "$release" > "$CEF_PATH/cef-codecs"
 rm -rf "$download"
 """
@@ -103,7 +110,7 @@ run = [
 
 [tasks.app]
 description = "Bundle the app"
-# CEF and its bundling tool follow the cef crate.
+# CEF and its bundling tool follow Cargo.toml.
 depends = ["cef", "cef-bundler", "sparkle", "monaco"]
 # A development bundle, "Arbalete Dev", stands apart from an installed Arbalete: its own
 # identifier, so its own preferences, permissions and default browser registration (its data

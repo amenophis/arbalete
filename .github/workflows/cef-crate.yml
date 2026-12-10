@@ -1,8 +1,9 @@
 name: CEF crate
 
-# Renovate moves Cargo.toml to a new release of amenophis/cef-codecs; this moves the cef crate,
-# in Cargo.toml and Cargo.lock, to the one taking that release's CEF, on Renovate's branch, then
-# checks it: a push with this workflow's token starts no workflow of its own.
+# Renovate moves Cargo.toml to a new release of amenophis/cef-codecs; on a new Chromium major, this
+# moves the cef crate, in Cargo.toml and Cargo.lock, to the newest one on that major, on Renovate's
+# branch, then checks it: a push with this workflow's token starts no workflow of its own. On the
+# same major the crate stays: its bindings fit every CEF build of the branch (.config/mise.toml).
 on:
   push:
     branches: ["renovate/**"]
@@ -21,18 +22,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           release=$(sed -n 's/^cef-codecs = "\(.*\)"$/\1/p' Cargo.toml)
-          cef=$(echo "$release" | sed -n 's/^cef-\(.*\)-codecs\..*$/\1/p')
+          major=$(echo "$release" | sed -n 's/^cef-\([0-9]*\)\..*$/\1/p')
           current=$(sed -n 's/^cef = "=\(.*\)"$/\1/p' Cargo.toml)
-          # The crate names its CEF after `+` in its version: 156.0.0+156.0.7.
+          [ "${current%%.*}" != "$major" ] || exit 0
+          # The crate names its CEF after `+` in its version: 158.1.0+158.0.7. Newest first.
           crate=$(curl -fsSL -A "arbalete (https://github.com/amenophis/arbalete)" \
             "https://crates.io/api/v1/crates/cef/versions?per_page=100" |
-            grep -o "\"num\":\"[^\"]*+$cef\"" | head -1 | sed 's/^"num":"//; s/"$//')
-          [ -n "$crate" ] || { echo "no cef crate takes CEF $cef" >&2; exit 1; }
-          [ "${crate%%+*}" != "$current" ] || exit 0
+            jq -r --arg major "$major" '[.versions[] | select((.yanked | not) and (.num | startswith($major + ".")))][0].num // empty')
+          [ -n "$crate" ] || { echo "no cef crate takes CEF $major yet" >&2; exit 1; }
           sed -i "s/^cef = \"=$current\"$/cef = \"=${crate%%+*}\"/" Cargo.toml
           cargo update --package cef --precise "$crate"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "build(deps): take the cef crate ${crate%%+*}, for CEF $cef"
+          git commit -am "build(deps): take the cef crate ${crate%%+*}, for CEF $major"
           git push
           gh workflow run ci.yml --ref "$GITHUB_REF_NAME"

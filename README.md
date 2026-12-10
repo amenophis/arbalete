@@ -81,7 +81,7 @@ mise run setup   # download CEF and Sparkle, and install bundle-cef-app, the CEF
 mise run run     # bundle the app and run it
 ```
 
-`mise run setup` downloads CEF (about 350 MB) to `~/cef` and Sparkle, the updater, to `~/sparkle`; every build uses them through `CEF_PATH` and `SPARKLE_PATH`. Bundling the app downloads CEF again when the cef crate moves to a new one.
+`mise run setup` downloads CEF (about 350 MB) to `~/cef` and Sparkle, the updater, to `~/sparkle`; every build uses them through `CEF_PATH` and `SPARKLE_PATH`. Bundling the app downloads CEF again when `Cargo.toml` names a new build of it.
 
 Development builds are "Arbalete Dev": their own bundle identifier (`io.github.amenophis.arbalete.dev`) and data
 folder (`~/Library/Application Support/Arbalete Dev`), so an installed Arbalete keeps its own data, preferences and
@@ -151,6 +151,10 @@ Arbalete embeds CEF built with Chromium's proprietary codecs (H.264, AAC, HEVC),
 them under the LGPL 2.1; macOS decodes HEVC. Their licenses, and those of Chromium's other
 components, are in the app's `CREDITS.html`. These formats may be covered by patents in some
 countries.
+
+Arbalete takes each CEF build as soon as CEF publishes it: every build of its Chromium major, for
+Chromium's security fixes, and a new major from its first CEF beta. CEF follows only Chrome's even
+majors; Arbalete stays on the one Chrome extends while Chrome no longer patches the newer one.
 
 Arbalete is an independent project, not affiliated with or endorsed by The Browser Company.
 Arc is a trademark of its owner.
