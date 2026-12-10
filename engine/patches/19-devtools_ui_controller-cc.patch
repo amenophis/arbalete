@@ -1,0 +1,19 @@
+--- a/chrome/browser/devtools/devtools_ui_controller.cc
++++ b/chrome/browser/devtools/devtools_ui_controller.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/devtools/devtools_ui_controller.h"
+ 
++#include "arbalete/browser/arbalete_window.h"
+ #include "base/memory/raw_ptr.h"
+ #include "chrome/browser/devtools/devtools_contents_resizing_strategy.h"
+ #include "chrome/browser/devtools/devtools_window.h"
+@@ -48,6 +49,8 @@ bool DevtoolsUIController::UpdateDevtools(
+         return entry.first->contents_view()->web_contents() == web_contents;
+       });
+   if (it == devtools_web_view_controllers_.end()) {
++    // Arbalete's own window docks them itself.
++    arbalete::UpdateDevTools(web_contents);
+     return false;
+   }
+ 

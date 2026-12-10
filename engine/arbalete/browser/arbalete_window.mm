@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "arbalete/app.h"
+#include "arbalete/browser/arbalete_frame.h"
 #include "base/apple/bundle_locations.h"
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
@@ -40,6 +41,7 @@
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/extensions/extension_action_runner.h"
 #include "chrome/browser/extensions/webstore_install_with_prompt.h"
+#include "chrome/browser/extensions/commands/command_service.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/extensions/extension_view_host.h"
 #include "chrome/browser/extensions/extension_view_host_factory.h"
@@ -63,11 +65,9 @@
 #include "chrome/browser/ui/tabs/tab_muted_utils.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
-#include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
 #include "chrome/browser/ui/views/extensions/extension_popup.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
-#include "chrome/browser/ui/views/frame/multi_contents_view.h"
-#include "chrome/browser/ui/views/frame/tab_strip_region_view.h"
+#include "chrome/browser/ui/views/frame/contents_web_view.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/common/pref_names.h"
 #include "components/download/public/common/download_item.h"
@@ -127,7 +127,6 @@
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/view.h"
-#include "ui/views/view_class_properties.h"
 #include "ui/views/view_observer.h"
 #include "ui/views/widget/widget.h"
 #include "url/origin.h"
@@ -585,219 +584,25 @@ class Downloads : public content::DownloadManager::Observer,
       item_observations_{this};
 };
 
-// Arbalete's split, of up to four pages, as the app lays it out (app/src/chrome/tabs.rs): Chrome
-// shows the active page, in its place (ActivePane, through a patch to MultiContentsView), and the
-// others show in web views of the engine's own, over the same room. Chrome attaches a page to its
-// own view as it activates it, so a page hosted here leaves first: every hosted page leaves as the
-// active tab will deactivate, and as a hosted tab leaves the window or swaps its contents, until
-// the app shows the split again.
-class Panes : public views::ViewObserver {
- public:
-  Panes(BrowserWindowInterface* browser, MultiContentsView* room)
-      : browser_(browser), room_(room) {
-    if (room_) {
-      room_->AddObserver(this);
-    }
-  }
-
-  ~Panes() override {
-    Leave();
-    if (room_) {
-      room_->RemoveObserver(this);
-    }
-  }
-
-  // Shows `pages`, each taking its part of the room, side by side or one above the other; the
-  // active tab must be one of them. Fewer than two shows the active tab alone.
-  void Show(std::vector<int32_t> pages, std::vector<double> parts,
-            bool stacked) {
-    if (!room_) {
-      return;
-    }
-    tabs::TabInterface* active = browser_->GetTabStripModel()->GetActiveTab();
-    auto at = std::find(pages.begin(), pages.end(), IdOf(active));
-    active_index_ = at - pages.begin();
-    // Chrome's own split, if one shows still, lays its pages out alone.
-    if (pages.size() < 2 || at == pages.end() || room_->IsInSplitView()) {
-      pages.clear();
-    }
-    parts_ = std::move(parts);
-    stacked_ = stacked;
-    // The other pages, in order, each in a view of its own.
-    std::vector<content::WebContents*> hosted;
-    for (int32_t page : pages) {
-      tabs::TabInterface* tab = TabOf(page);
-      if (page != IdOf(active) && tab &&
-          tab->GetBrowserWindowInterface() == browser_) {
-        hosted.push_back(tab->GetContents());
-      }
-    }
-    if (hosted.size() + 1 != pages.size()) {
-      hosted.clear();
-      pages.clear();
-    }
-    count_ = pages.size();
-    // Out of the views that hold another page first: one page in two views would be torn out of
-    // the first by the second.
-    for (size_t i = 0; i < views_.size(); ++i) {
-      if (i >= hosted.size() || views_[i]->web_contents() != hosted[i]) {
-        views_[i]->SetWebContents(nullptr);
-        views_[i]->SetVisible(false);
-      }
-    }
-    subscriptions_.clear();
-    for (size_t i = 0; i < hosted.size(); ++i) {
-      if (i == views_.size()) {
-        auto view = std::make_unique<views::WebView>(browser_->GetProfile());
-        view->SetProperty(views::kViewIgnoredByLayoutKey, true);
-        views_.push_back(room_->AddChildView(std::move(view)));
-      }
-      views_[i]->SetWebContents(hosted[i]);
-      views_[i]->SetVisible(true);
-      // A discarded page loads as it shows, as Chrome loads one as it activates it.
-      hosted[i]->GetController().LoadIfNecessary();
-      tabs::TabInterface* tab = tabs::TabInterface::GetFromContents(hosted[i]);
-      subscriptions_.push_back(tab->RegisterWillDetach(base::BindRepeating(
-          [](Panes* panes, tabs::TabInterface*, tabs::TabInterface::DetachReason) {
-            panes->Leave();
-          },
-          base::Unretained(this))));
-      subscriptions_.push_back(tab->RegisterWillDiscardContents(
-          base::BindRepeating(
-              [](Panes* panes, tabs::TabInterface*, content::WebContents*,
-                 content::WebContents*) { panes->Leave(); },
-              base::Unretained(this))));
-    }
-    if (count_ > 0) {
-      subscriptions_.push_back(active->RegisterWillDeactivate(base::BindRepeating(
-          [](Panes* panes, tabs::TabInterface*) { panes->Leave(); },
-          base::Unretained(this))));
-    }
-    Relayout();
-    Place();
-  }
-
-  // Where the active page shows in `area`, while a split shows.
-  std::optional<gfx::Rect> ActiveRect(const gfx::Rect& area) {
-    // Chrome measures the room empty too, as it asks for sizes: the last real one stays.
-    if (count_ < 2 || area.IsEmpty()) {
-      return std::nullopt;
-    }
-    if (area != area_) {
-      area_ = area;
-      // Once Chrome is done laying the room out.
-      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE,
-          base::BindOnce(&Panes::Place, weak_factory_.GetWeakPtr()));
-    }
-    return Rects()[active_index_];
-  }
-
- private:
-  // The hosted pages leave their views, and the active page fills the room again.
-  void Leave() {
-    subscriptions_.clear();
-    count_ = 0;
-    for (views::WebView* view : views_) {
-      view->SetWebContents(nullptr);
-      view->SetVisible(false);
-    }
-    // At the next frame: the split shows again first, as a pane is selected.
-    if (room_) {
-      room_->InvalidateLayout();
-    }
-  }
-
-  // Lays the room out now, rather than at the next frame, which a hidden window never draws.
-  void Relayout() {
-    if (!room_) {
-      return;
-    }
-    room_->InvalidateLayout();
-    if (views::Widget* widget = room_->GetWidget()) {
-      widget->LayoutRootViewIfNecessary();
-    }
-  }
-
-  // Each page's place in the room, 10 points apart: the last takes what is left.
-  std::vector<gfx::Rect> Rects() const {
-    constexpr int kGap = 10;
-    int room = stacked_ ? area_.height() : area_.width();
-    int shared = room - kGap * (static_cast<int>(count_) - 1);
-    std::vector<gfx::Rect> rects;
-    int start = 0;
-    for (size_t i = 0; i < count_; ++i) {
-      double part = i < parts_.size() ? parts_[i] : 1.0 / count_;
-      int length = i + 1 == count_ ? room - start
-                                   : static_cast<int>(std::lround(shared * part));
-      length = std::max(length, 1);
-      rects.push_back(stacked_ ? gfx::Rect(area_.x(), area_.y() + start,
-                                           area_.width(), length)
-                               : gfx::Rect(area_.x() + start, area_.y(),
-                                           length, area_.height()));
-      start += length + kGap;
-    }
-    return rects;
-  }
-
-  // The hosted pages' views, in the places the active page leaves them.
-  void Place() {
-    if (count_ < 2) {
-      return;
-    }
-    std::vector<gfx::Rect> rects = Rects();
-    size_t view = 0;
-    for (size_t i = 0; i < count_ && view < views_.size(); ++i) {
-      if (i != active_index_) {
-        views_[view++]->SetBoundsRect(rects[i]);
-      }
-    }
-  }
-
-  // views::ViewObserver:
-  // Before the room's children go, the hosted views among them.
-  void OnViewHierarchyWillBeDeleted(views::View*) override { views_.clear(); }
-  void OnViewIsDeleting(views::View* view) override {
-    view->RemoveObserver(this);
-    room_ = nullptr;
-    views_.clear();
-  }
-
-  raw_ptr<BrowserWindowInterface> browser_;
-  raw_ptr<MultiContentsView> room_;
-  std::vector<raw_ptr<views::WebView>> views_;
-  std::vector<base::CallbackListSubscription> subscriptions_;
-  std::vector<double> parts_;
-  bool stacked_ = false;
-  size_t count_ = 0;
-  size_t active_index_ = 0;
-  gfx::Rect area_;
-  base::WeakPtrFactory<Panes> weak_factory_{this};
-};
-
 // Peek, like Arc's: a link's page over the window, in a card the app draws around it. The page is
 // no tab: a WebContents of the window's profile outside the tab strip, hosted in a view of its own
-// over the room, as the split's other pages (Panes).
+// over the room (arbalete_frame.h).
 class Peek : public content::WebContentsDelegate, public views::ViewObserver {
  public:
   // `close` closes it, as its page asks.
-  Peek(BrowserView* browser_view, int32_t window, const GURL& url,
+  Peek(BrowserWindowInterface* browser, int32_t window, const GURL& url,
        base::RepeatingClosure close)
-      : browser_view_(browser_view),
+      : browser_(browser),
         window_(window),
         close_(std::move(close)),
-        room_(browser_view->multi_contents_view()),
-        contents_(content::WebContents::Create(content::WebContents::CreateParams(
-            browser_view->browser()->GetProfile()))) {
+        room_(Frame::From(browser)->room()),
+        contents_(content::WebContents::Create(
+            content::WebContents::CreateParams(browser->GetProfile()))) {
     contents_->SetDelegate(this);
-    if (room_) {
-      room_->AddObserver(this);
-      auto view = std::make_unique<views::WebView>(
-          browser_view->browser()->GetProfile());
-      view->SetProperty(views::kViewIgnoredByLayoutKey, true);
-      view->SetWebContents(contents_.get());
-      view_ = room_->AddChildView(std::move(view));
-    }
+    room_->AddObserver(this);
+    auto view = std::make_unique<views::WebView>(browser->GetProfile());
+    view->SetWebContents(contents_.get());
+    view_ = room_->AddChildView(std::move(view));
     content::NavigationController::LoadURLParams params(url);
     params.transition_type = ui::PAGE_TRANSITION_LINK;
     contents_->GetController().LoadURLWithParams(params);
@@ -886,8 +691,7 @@ class Peek : public content::WebContentsDelegate, public views::ViewObserver {
           content::NavigationController::LoadURLParams(params));
       return source;
     }
-    NavigateParams navigate(browser_view_->browser(), params.url,
-                            params.transition);
+    NavigateParams navigate(browser_, params.url, params.transition);
     navigate.FillNavigateParamsFromOpenURLParams(params);
     Navigate(&navigate);
     return navigate.navigated_or_inserted_contents;
@@ -907,7 +711,7 @@ class Peek : public content::WebContentsDelegate, public views::ViewObserver {
       }
       return nullptr;
     }
-    NavigateParams navigate(browser_view_->browser(), std::move(new_contents));
+    NavigateParams navigate(browser_, std::move(new_contents));
     navigate.source_contents = contents_.get();
     navigate.url = target_url;
     navigate.disposition = disposition;
@@ -932,11 +736,11 @@ class Peek : public content::WebContentsDelegate, public views::ViewObserver {
   content::KeyboardEventProcessingResult PreHandleKeyboardEvent(
       content::WebContents*,
       const input::NativeWebKeyboardEvent& event) override {
-    return browser_view_->PreHandleKeyboardEvent(event);
+    return BrowserWindow::FromBrowser(browser_)->PreHandleKeyboardEvent(event);
   }
   bool HandleKeyboardEvent(content::WebContents*,
                            const input::NativeWebKeyboardEvent& event) override {
-    return browser_view_->HandleKeyboardEvent(event);
+    return BrowserWindow::FromBrowser(browser_)->HandleKeyboardEvent(event);
   }
 
   // views::ViewObserver:
@@ -951,10 +755,10 @@ class Peek : public content::WebContentsDelegate, public views::ViewObserver {
     view_ = nullptr;
   }
 
-  raw_ptr<BrowserView> browser_view_;
+  const raw_ptr<BrowserWindowInterface> browser_;
   const int32_t window_;
   base::RepeatingClosure close_;
-  raw_ptr<MultiContentsView> room_;
+  raw_ptr<Room> room_;
   std::unique_ptr<content::WebContents> contents_;
   raw_ptr<views::WebView> view_ = nullptr;
 };
@@ -970,42 +774,19 @@ std::map<BrowserWindowInterface*, std::unique_ptr<Window>>& Windows() {
 
 // A window the app drives: its sidebar's view, its tabs' pages and its extensions' actions.
 class Window : public TabStripModelObserver,
-               public views::ViewObserver,
                public extensions::ExtensionRegistryObserver,
+               public extensions::CommandService::Observer,
                public ui::AcceleratorTarget {
  public:
-  explicit Window(BrowserView* browser_view)
-      : browser_view_(browser_view),
-        browser_(browser_view->browser()),
-        id_(browser_->GetSessionID().id()) {
+  explicit Window(BrowserWindowInterface* browser)
+      : browser_(browser), frame_(Frame::From(browser)), id_(browser->GetSessionID().id()) {
     HideGoogleUi(browser_->GetProfile()->GetPrefs());
     // Chrome waits for the user to answer its bubble after a crash, which Arbalete does not show:
     // letting a lock go answers it.
     if (auto* exits = ExitTypeService::GetInstanceForProfile(browser_->GetProfile())) {
       exits->CreateCrashedLock().reset();
     }
-    sidebar_ = [[NSView alloc] init];
-    NSView* content = Content();
-    // Beside Views' content view, not in it: the content view turns clicks on the empty vertical
-    // tab strip into window drags before its subviews see them. Just above it, so the window's
-    // buttons stay on top.
-    [content.superview addSubview:sidebar_
-                       positioned:NSWindowAbove
-                       relativeTo:content];
-    column_ = browser_view_->tab_strip_view();
-    if (column_) {
-      column_->AddObserver(this);
-      // Chrome's tabs under the sidebar never draw, not even the frame it hides at, before the page
-      // takes their place.
-      if (column_->layer()) {
-        column_->layer()->SetOpacity(0);
-      }
-      // What extension popups hang from: Views anchors bubbles only to views.
-      anchor_ = column_->AddChildView(std::make_unique<views::View>());
-      anchor_->SetProperty(views::kViewIgnoredByLayoutKey, true);
-    }
-    Place();
-    GetApp()->window_opened(id_, (__bridge void*)sidebar_);
+    GetApp()->window_opened(id_, (__bridge void*)frame_->sidebar());
     TabStripModel* tabs = browser_->GetTabStripModel();
     tabs->AddObserver(this);
     for (int i = 0; i < tabs->count(); ++i) {
@@ -1016,32 +797,28 @@ class Window : public TabStripModelObserver,
     }
     registry_observation_.Observe(
         extensions::ExtensionRegistry::Get(browser_->GetProfile()));
+    commands_observation_.Observe(
+        extensions::CommandService::Get(browser_->GetProfile()));
     ReportActions();
     TakeKeys();
   }
 
   ~Window() override {
     Peek::Close(std::move(peek_));
-    if (views::FocusManager* focus = browser_view_->GetFocusManager()) {
-      focus->UnregisterAccelerators(this);
-    }
+    frame_->widget()->GetFocusManager()->UnregisterAccelerators(this);
     browser_->GetTabStripModel()->RemoveObserver(this);
-    if (column_) {
-      column_->RemoveObserver(this);
-    }
     GetApp()->window_closed(id_);
-    [sidebar_ removeFromSuperview];
   }
 
   int32_t id() const { return id_; }
   BrowserWindowInterface* browser() { return browser_; }
-  Panes& panes() { return panes_; }
+  Frame* frame() { return frame_; }
 
   // Shows `url` in Peek, in place of what it showed.
   void OpenPeek(const GURL& url) {
     Peek::Close(std::move(peek_));
     peek_ = std::make_unique<Peek>(
-        browser_view_, id_, url,
+        browser_, id_, url,
         base::BindRepeating(&Window::ClosePeek, weak_factory_.GetWeakPtr()));
   }
 
@@ -1059,15 +836,6 @@ class Window : public TabStripModelObserver,
 
   Peek* peek() { return peek_.get(); }
 
-  bool sidebar_shown() const { return sidebar_shown_; }
-
-  // Laid out now, rather than at the next frame: the app then shows its own over the page.
-  void ShowSidebar(bool shown) {
-    sidebar_shown_ = shown;
-    browser_view_->InvalidateLayout();
-    browser_view_->GetWidget()->LayoutRootViewIfNecessary();
-  }
-
   // What Chrome's toolbar button does: runs the action on the active tab, which grants the
   // extension the tab (activeTab), and shows its popup at the sidebar's right edge. Views only
   // takes a corner arrow for it: any other one fails a CHECK.
@@ -1079,7 +847,7 @@ class Window : public TabStripModelObserver,
             .GetByID(id);
     content::WebContents* contents =
         browser_->GetTabStripModel()->GetActiveWebContents();
-    if (!extension || !contents || !anchor_) {
+    if (!extension || !contents) {
       return;
     }
     auto* runner =
@@ -1092,12 +860,11 @@ class Window : public TabStripModelObserver,
     GURL url = extensions::ExtensionActionManager::Get(profile)
                    ->GetExtensionAction(*extension)
                    ->GetPopupUrl(extensions::ExtensionTabUtil::GetTabId(contents));
-    anchor_->SetBounds(sidebar_.frame.size.width, y, 1, 1);
     ExtensionPopup::ShowPopup(
         browser_,
         extensions::ExtensionViewHostFactory::CreatePopupHost(*extension, url,
                                                               browser_),
-        views::BubbleAnchor(anchor_.get()), views::BubbleBorder::TOP_LEFT,
+        views::BubbleAnchor(frame_->AnchorAt(y)), views::BubbleBorder::TOP_LEFT,
         PopupShowAction::kShow, base::DoNothing());
   }
 
@@ -1106,36 +873,6 @@ class Window : public TabStripModelObserver,
   static void HideGoogleUi(PrefService* prefs) {
     prefs->SetString(prefs::kNewTabPageLocationOverride, "about:blank");
     prefs->SetBoolean(prefs::kSigninAllowed, false);
-    // Chrome's own split, of two pages, which a link dropped on the page's edge makes: the app's
-    // split, of up to four, takes its place (Panes).
-    prefs->SetBoolean(prefs::kSplitViewDragAndDropEnabled, false);
-  }
-
-  NSView* Content() {
-    return browser_view_->GetWidget()
-        ->GetNativeWindow()
-        .GetNativeNSWindow()
-        .contentView;
-  }
-
-  // Lays the sidebar over the column Chrome keeps for its vertical tabs.
-  void Place() {
-    if (!column_) {
-      sidebar_.hidden = YES;
-      return;
-    }
-    // Chrome empties the column, then hides it. Hidden, the sidebar keeps the width the app gives
-    // the one above the page.
-    sidebar_.hidden = !column_->GetVisible() || column_->size().IsEmpty();
-    if (sidebar_.hidden) {
-      return;
-    }
-    NSView* content = Content();
-    gfx::Rect r = column_->ConvertRectToWidget(column_->GetLocalBounds());
-    sidebar_.frame = [content
-        convertRect:NSMakeRect(r.x(), content.bounds.size.height - r.bottom(),
-                               r.width(), r.height())
-             toView:content.superview];
   }
 
   // Chrome's keys for a new tab and for its address open the Command Bar instead, those for closing
@@ -1143,10 +880,7 @@ class Window : public TabStripModelObserver,
   // tab and opening a file close Peek and keep its page in a tab: taken before Chrome's, which go
   // through the same focus manager at normal priority.
   void TakeKeys() {
-    views::FocusManager* focus = browser_view_->GetFocusManager();
-    if (!focus) {
-      return;
-    }
+    views::FocusManager* focus = frame_->widget()->GetFocusManager();
     for (auto [command, name] : {std::pair{IDC_NEW_TAB, "show-overlay"},
                                  std::pair{IDC_FOCUS_LOCATION, "edit-url"},
                                  std::pair{IDC_CLOSE_TAB, "close"},
@@ -1164,6 +898,12 @@ class Window : public TabStripModelObserver,
 
   // ui::AcceleratorTarget:
   bool AcceleratorPressed(const ui::Accelerator& accelerator) override {
+    if (auto action = action_keys_.find(accelerator); action != action_keys_.end()) {
+      // Where the popup of an action clicked in the sidebar's toolbar shows.
+      constexpr int32_t kToolbar = 52;
+      RunExtensionAction(action->second, kToolbar);
+      return true;
+    }
     auto key = keys_.find(accelerator);
     if (key == keys_.end()) {
       return false;
@@ -1181,9 +921,17 @@ class Window : public TabStripModelObserver,
   }
   bool CanHandleAccelerators() const override { return true; }
 
+  // Tells the app the extensions' actions, and takes the keys that run them, which Chrome's toolbar
+  // takes in its own window.
   void ReportActions() {
     Profile* profile = browser_->GetProfile();
     auto* manager = extensions::ExtensionActionManager::Get(profile);
+    auto* commands = extensions::CommandService::Get(profile);
+    views::FocusManager* focus = frame_->widget()->GetFocusManager();
+    for (const auto& [accelerator, id] : action_keys_) {
+      focus->UnregisterAccelerator(accelerator, this);
+    }
+    action_keys_.clear();
     std::vector<std::string> ids, names;
     for (const auto& extension :
          extensions::ExtensionRegistry::Get(profile)->enabled_extensions()) {
@@ -1191,6 +939,14 @@ class Window : public TabStripModelObserver,
           manager->GetExtensionAction(*extension)) {
         ids.push_back(extension->id());
         names.push_back(extension->name());
+        extensions::Command command;
+        if (commands->GetExtensionActionCommand(
+                extension->id(), manager->GetExtensionAction(*extension)->action_type(),
+                extensions::CommandService::ACTIVE, &command, nullptr)) {
+          action_keys_[command.accelerator()] = extension->id();
+          focus->RegisterAccelerator(command.accelerator(),
+                                     ui::AcceleratorManager::kHighPriority, this);
+        }
       }
     }
     std::vector<const char*> id_pointers, name_pointers;
@@ -1236,11 +992,13 @@ class Window : public TabStripModelObserver,
       case TabStripModelChange::kReplaced:
         // Chrome discarded the tab's page: the new one tells the app in its place.
         PageObserver::CreateForWebContents(change.GetReplace()->new_contents);
+        frame_->room()->Replace(change.GetReplace()->old_contents,
+                                change.GetReplace()->new_contents);
         break;
       default:
         break;
     }
-    // Peek goes as another page shows: Chrome would show that one over it.
+    // Peek goes as another page shows.
     if (selection.active_tab_changed()) {
       ClosePeek();
     }
@@ -1250,15 +1008,13 @@ class Window : public TabStripModelObserver,
     }
   }
 
-  // views::ViewObserver:
-  void OnViewBoundsChanged(views::View*) override { Place(); }
-  void OnViewVisibilityChanged(views::View*, views::View*, bool) override {
-    Place();
-  }
-  void OnViewIsDeleting(views::View* view) override {
-    view->RemoveObserver(this);
-    column_ = nullptr;
-    anchor_ = nullptr;
+  // A dialog of the page shows, or goes: it takes the page's clicks.
+  void OnTabBlockedStateChanged(tabs::TabHandle handle) override {
+    tabs::TabInterface* tab = handle.Get();
+    ContentsWebView* page = tab ? ContentsViewOf(browser_, tab->GetContents()) : nullptr;
+    if (page) {
+      page->UpdateIsBlockedByModal();
+    }
   }
 
   // extensions::ExtensionRegistryObserver:
@@ -1272,17 +1028,27 @@ class Window : public TabStripModelObserver,
     ReportActions();
   }
 
-  raw_ptr<BrowserView> browser_view_;
-  raw_ptr<BrowserWindowInterface> browser_;
+  // extensions::CommandService::Observer:
+  void OnExtensionCommandAdded(const extensions::ExtensionId&,
+                               const std::string&) override {
+    ReportActions();
+  }
+  void OnExtensionCommandRemoved(const extensions::ExtensionId&,
+                                 const std::string&) override {
+    ReportActions();
+  }
+  void OnCommandServiceDestroying() override { commands_observation_.Reset(); }
+
+  const raw_ptr<BrowserWindowInterface> browser_;
+  const raw_ptr<Frame> frame_;
   const int32_t id_;
-  raw_ptr<views::View> column_ = nullptr;
-  raw_ptr<views::View> anchor_ = nullptr;
-  NSView* __strong sidebar_ = nil;
-  bool sidebar_shown_ = true;
-  Panes panes_{browser_, browser_view_->multi_contents_view()};
   std::unique_ptr<Peek> peek_;
   // The app's commands Chrome's keys run instead of Chrome's own (TakeKeys).
   std::map<ui::Accelerator, std::string> keys_;
+  // The extensions whose action a key runs (ReportActions).
+  std::map<ui::Accelerator, std::string> action_keys_;
+  base::ScopedObservation<extensions::CommandService, extensions::CommandService::Observer>
+      commands_observation_{this};
   base::ScopedObservation<extensions::ExtensionRegistry,
                           extensions::ExtensionRegistryObserver>
       registry_observation_{this};
@@ -1690,9 +1456,18 @@ void ShowPanes(int32_t window,
       UNSAFE_BUFFERS(base::span(pages, static_cast<size_t>(count)));
   base::span<const double> shares =
       UNSAFE_BUFFERS(base::span(parts, static_cast<size_t>(count)));
-  open->panes().Show(std::vector<int32_t>(ids.begin(), ids.end()),
-                     std::vector<double>(shares.begin(), shares.end()),
-                     stacked);
+  std::vector<content::WebContents*> shown;
+  for (int32_t id : ids) {
+    tabs::TabInterface* tab = TabOf(id);
+    // A tab gone, or of another window: the split then shows its active page alone.
+    if (!tab || tab->GetBrowserWindowInterface() != open->browser()) {
+      shown.clear();
+      break;
+    }
+    shown.push_back(tab->GetContents());
+  }
+  open->frame()->room()->ShowPanes(
+      shown, std::vector<double>(shares.begin(), shares.end()), stacked);
 }
 
 void OpenLittle(int32_t window, const char* url) {
@@ -1887,7 +1662,7 @@ void ToggleDevTools(int32_t window) {
 
 void ShowSidebar(int32_t window, bool shown) {
   if (Window* open = Find(window)) {
-    open->ShowSidebar(shown);
+    open->frame()->ShowSidebar(shown);
   }
 }
 
@@ -2154,12 +1929,7 @@ class Pending : public views::ViewObserver {
   }
 
   static void Attach(BrowserView* browser_view) {
-    BrowserWindowInterface* browser = browser_view->browser();
-    if (IsArbaleteWindow(browser)) {
-      Windows()[browser] = std::make_unique<Window>(browser_view);
-    } else {
-      Littles()[browser] = std::make_unique<Little>(browser_view);
-    }
+    Littles()[browser_view->browser()] = std::make_unique<Little>(browser_view);
   }
 };
 
@@ -2235,14 +2005,20 @@ void InitWindow(BrowserWindowInterface* browser) {
   }
   // From the first window on, before its view shows: a page it opens at once may download.
   Downloads::Watch(browser->GetProfile());
-  if (auto* controller = tabs::VerticalTabStripStateController::From(browser)) {
-    controller->SetVerticalTabsEnabled(true);
+}
+
+void AttachToWindow(BrowserWindowInterface* browser) {
+  if (!Frame::From(browser)) {
+    return;
+  }
+  CompleteFrame(browser);
+  if (GetApp()) {
+    Windows()[browser] = std::make_unique<Window>(browser);
   }
 }
 
 void AttachToBrowserView(BrowserView* browser_view) {
-  BrowserWindowInterface* browser = browser_view->browser();
-  if (!(IsArbaleteWindow(browser) || IsLittleWindow(browser)) || !GetApp()) {
+  if (!IsLittleWindow(browser_view->browser()) || !GetApp()) {
     return;
   }
   if (browser_view->GetWidget()) {
@@ -2250,21 +2026,6 @@ void AttachToBrowserView(BrowserView* browser_view) {
     return;
   }
   new Pending(browser_view);
-}
-
-bool IsSidebarHidden(const BrowserWindowInterface* browser) {
-  auto open = Windows().find(const_cast<BrowserWindowInterface*>(browser));
-  return open != Windows().end() && !open->second->sidebar_shown();
-}
-
-std::optional<gfx::Rect> ActivePane(const BrowserView* browser_view,
-                                    const gfx::Rect& area) {
-  auto open = Windows().find(
-      const_cast<BrowserView*>(browser_view)->browser());
-  if (open == Windows().end()) {
-    return std::nullopt;
-  }
-  return open->second->panes().ActiveRect(area);
 }
 
 void DetachFromWindow(BrowserWindowInterface* browser) {

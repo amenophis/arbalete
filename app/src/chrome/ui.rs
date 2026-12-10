@@ -1,5 +1,5 @@
-//! The native interface (app/macos) in Chrome's window: the real sidebar, over the column Chrome
-//! keeps for its vertical tabs, and the Command Bar above the page (app/macos/ChromeSidebar.swift).
+//! The native interface (app/macos) in the engine's window: the sidebar, and the Command Bar above
+//! the page (app/macos/ChromeSidebar.swift).
 //! It gets the app's events and sends its commands as the CEF build's does (app/src/native.rs).
 
 use crate::command::Command;

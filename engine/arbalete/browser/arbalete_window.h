@@ -1,18 +1,20 @@
 // Copyright 2026 The Arbalete Authors
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
 
-// Arbalete in Chrome's window (decision 0020, option C): its sidebar over the column Chrome keeps
-// for its vertical tabs, in place of the tab strip and toolbar, driven by the Rust app.
+// What Chromium asks of Arbalete, through the patches (engine/patches): its own window, in place of
+// Chrome's (decision 0020, section 37), driven by the Rust app.
 
 #ifndef ARBALETE_BROWSER_ARBALETE_WINDOW_H_
 #define ARBALETE_BROWSER_ARBALETE_WINDOW_H_
 
-#include <optional>
-
-#include "ui/gfx/geometry/rect.h"
+#include <memory>
 
 class BrowserView;
+class BrowserWindow;
 class BrowserWindowInterface;
+class ContentsWebView;
+class ExclusiveAccessContext;
+class FindBarOwner;
 
 namespace content {
 class NavigationThrottleRegistry;
@@ -20,26 +22,44 @@ struct OpenURLParams;
 class WebContents;
 }  // namespace content
 
+namespace views {
+class FocusManager;
+class View;
+}  // namespace views
+
 namespace arbalete {
 
-// Whether Arbalete's interface replaces Chrome's in the window: in normal windows, not in
-// incognito ones, popups or apps' windows.
+// Whether the browser shows in Arbalete's own window: the normal ones, not those incognito, the
+// popups or the apps'.
 bool IsArbaleteWindow(const BrowserWindowInterface* browser);
 
-// Before the window's views exist: starts the app with the first window, and makes Chrome lay
-// its tabs out vertically, which keeps a column for the sidebar.
+// That window, made before the browser's features.
+BrowserWindow* CreateFrameWindow(BrowserWindowInterface* browser);
+
+// What the browser's features take from it, null when it is one of Chrome's.
+views::FocusManager* FocusManagerOf(BrowserWindowInterface* browser);
+std::unique_ptr<ExclusiveAccessContext> CreateExclusiveAccessContext(
+    BrowserWindowInterface* browser);
+std::unique_ptr<FindBarOwner> CreateFindBarOwner(BrowserWindowInterface* browser);
+
+// The view that shows `contents` in it, null for none.
+ContentsWebView* ContentsViewOf(const BrowserWindowInterface* browser,
+                                const content::WebContents* contents);
+
+// What Chrome's toasts, like that of a link copied, hang from in it: the top of the active page.
+views::View* ToastAnchorOf(const BrowserWindowInterface* browser);
+
+// Docks the developer tools of `contents` beside it, or takes them away, as they ask.
+void UpdateDevTools(const content::WebContents* contents);
+
+// Before the window exists: starts the app with the first one.
 void InitWindow(BrowserWindowInterface* browser);
 
-// Once they exist: gives the app the window and its sidebar's view.
+// Once the browser has its window and features: gives the app the window and its sidebar's view.
+void AttachToWindow(BrowserWindowInterface* browser);
+
+// The same for a popup, which stays Chrome's window: a Little Arbalete one.
 void AttachToBrowserView(BrowserView* browser_view);
-
-// Whether the app hides the window's sidebar, whose column Chrome then does not keep.
-bool IsSidebarHidden(const BrowserWindowInterface* browser);
-
-// Where the window's active page shows in `area`, its contents' room, while the window shows a
-// split of Arbalete's; none otherwise, where Chrome lays it out.
-std::optional<gfx::Rect> ActivePane(const BrowserView* browser_view,
-                                    const gfx::Rect& area);
 
 // Whether the link the tab `source` opens in a new window, clicked with ⇧, shows in Peek instead,
 // which the app then opens: Chrome's own navigation then stops.

@@ -1,0 +1,20 @@
+--- a/chrome/browser/ui/sad_tab_controller.cc
++++ b/chrome/browser/ui/sad_tab_controller.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/ui/sad_tab_controller.h"
+ 
++#include "arbalete/browser/arbalete_window.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/contents_web_view.h"
+@@ -28,6 +29,9 @@ ContentsWebView* FindContentsWebView(content::WebContents* web_contents) {
+       !browser->GetWindow()->GetNativeWindow()) {
+     return nullptr;
+   }
++  if (arbalete::IsArbaleteWindow(browser)) {
++    return arbalete::ContentsViewOf(browser, web_contents);
++  }
+   BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
+   CHECK(browser_view, base::NotFatalUntil::M162);
+ 

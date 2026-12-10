@@ -1,0 +1,38 @@
+--- a/chrome/browser/ui/browser_window/internal/browser_window_features.cc
++++ b/chrome/browser/ui/browser_window/internal/browser_window_features.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <memory>
+ 
++#include "arbalete/browser/arbalete_window.h"
+ #include "base/containers/to_vector.h"
+ #include "base/feature_list.h"
+ #include "base/memory/ptr_util.h"
+@@ -705,6 +706,8 @@ void BrowserWindowFeatures::InitPostWindowConstruction(
+     focus_manager = browser_view->GetFocusManager();
+   } else if (webui_browser_window) {
+     focus_manager = webui_browser_window->widget()->GetFocusManager();
++  } else {
++    focus_manager = arbalete::FocusManagerOf(browser);
+   }
+ 
+   // ---------------------------------------------------------------------------
+@@ -821,6 +824,9 @@ void BrowserWindowFeatures::InitPostWindowConstruction(
+             *browser, browser->GetProfile(), browser,
+             browser->GetTabStripModel(), webui_browser_window->widget(),
+             webui_browser_window);
++  } else {
++    exclusive_access_context_ =
++        arbalete::CreateExclusiveAccessContext(browser);
+   }
+ 
+   exclusive_access_manager_ = std::make_unique<ExclusiveAccessManager>(
+@@ -870,6 +876,8 @@ void BrowserWindowFeatures::InitPostWindowConstruction(
+     find_bar_owner_ =
+         GetUserDataFactory().CreateInstance<FindBarOwnerWebUIBrowser>(
+             *browser, webui_browser_window, browser->GetUnownedUserDataHost());
++  } else {
++    find_bar_owner_ = arbalete::CreateFindBarOwner(browser);
+   }
+ 
+   // The host borrows the manager, context, and window fullscreen controller,

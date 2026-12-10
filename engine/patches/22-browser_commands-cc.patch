@@ -1,0 +1,17 @@
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -1567,11 +1567,10 @@ void CloseTab(BrowserWindowInterface* browser) {
+   // already shown.
+   if (all_selected_tabs_pinned &&
+       toast_controller->GetCurrentToastId() != ToastId::kClosePinnedTab) {
+-    BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
+-    CHECK(browser_view);
+     ui::Accelerator accelerator;
+-    CHECK(
+-        browser_view->GetAcceleratorForCommandId(IDC_CLOSE_TAB, &accelerator));
++    CHECK(BrowserWindow::FromBrowser(browser)
++              ->GetAcceleratorProvider()
++              ->GetAcceleratorForCommandId(IDC_CLOSE_TAB, &accelerator));
+ 
+     ToastParams params(ToastId::kClosePinnedTab);
+     params.body_string_replacement_params.emplace_back(

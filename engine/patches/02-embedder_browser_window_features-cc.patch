@@ -15,7 +15,7 @@
  
  EmbedderBrowserWindowFeatures::~EmbedderBrowserWindowFeatures() = default;
  
-@@ -21,7 +23,7 @@
+@@ -21,19 +23,19 @@ EmbedderBrowserWindowFeatures* EmbedderBrowserWindowFeatures::From(
  }
  
  void EmbedderBrowserWindowFeatures::Init(BrowserWindowInterface* browser) {
@@ -24,7 +24,10 @@
  }
  
  void EmbedderBrowserWindowFeatures::InitPostWindowConstruction(
-@@ -31,9 +33,9 @@
+     BrowserWindowInterface* browser) {
+-  // Embedder implementation goes here.
++  arbalete::AttachToWindow(browser);
+ }
  
  void EmbedderBrowserWindowFeatures::InitPostBrowserViewConstruction(
      BrowserView* browser_view) {
