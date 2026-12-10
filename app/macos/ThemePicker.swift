@@ -246,6 +246,18 @@ final class ThemePickerModel: ObservableObject {
     }
 }
 
+/// The picker's panel in `window`.
+@MainActor func themePickerSurface(for picker: ThemePickerModel, in window: NSWindow) -> Surface {
+    let surface = Surface(in: window, radius: 20, material: .hudWindow) {
+        ThemePickerView(picker: picker)
+    }
+    // Like Arc's, a clean panel's edge rather than a translucent line over the colors.
+    surface.panelEdge()
+    surface.takesKeyboard = true
+    surface.resigned = { picker.app.run("hide-theme-picker") }
+    return surface
+}
+
 struct ThemePickerView: View {
     @ObservedObject var picker: ThemePickerModel
 

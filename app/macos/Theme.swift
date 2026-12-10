@@ -1,6 +1,7 @@
 // A Space's colors over the window.
 
 import AppKit
+import Combine
 import SwiftUI
 
 /// Whether a theme shows light text, like Arc's: as its mode forces; in automatic appearance, as
@@ -37,6 +38,38 @@ import SwiftUI
 
 /// The mode showPages last gave the app, automatic at launch.
 @MainActor private var pagesMode = "auto"
+
+/// Like Arc's, the Command Bar and the other panels of a window are light or dark as the displayed
+/// Space's appearance forces, and as the system is in automatic appearance, whatever the Space's
+/// colors, which only decide the sidebar's (isDark). The system's changing republishes the state
+/// (AppModel). The pages follow the focused window's (showPages).
+@MainActor final class SpaceAppearance {
+    private var watch: [AnyCancellable] = []
+
+    init(model: AppModel, window: NSWindow, surfaces: [Surface]) {
+        var asked: String?
+        model.$state.receive(on: DispatchQueue.main).sink { [weak model, weak window] _ in
+            guard let model else { return }
+            let mode = model.space?.theme.mode ?? "auto"
+            let dark = mode == "auto" ? systemDark() : mode == "dark"
+            let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            surfaces.forEach { $0.appearance = appearance }
+            // The focused window's Space decides, or, the app in the background, the last one to
+            // change. Only a change of its own mode counts there: answering the republish the
+            // appearance's changing causes, every window would take its turn, endlessly.
+            let changed = pageMode(of: model) != asked
+            asked = pageMode(of: model)
+            if window?.isKeyWindow == true || (NSApp.keyWindow == nil && changed) {
+                showPages(of: model)
+            }
+        }.store(in: &watch)
+        NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification, object: window)
+            .sink { [weak model] _ in
+                MainActor.assumeIsolated { if let model { showPages(of: model) } }
+            }
+            .store(in: &watch)
+    }
+}
 
 /// A #rrggbb color's red, green and blue, from 0 to 1.
 func channels(_ hex: String) -> [Double] {

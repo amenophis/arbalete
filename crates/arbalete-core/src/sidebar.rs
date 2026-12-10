@@ -2619,6 +2619,14 @@ impl Sidebar {
         (profiles, standalone.map(|s| s.id).collect())
     }
 
+    /// Deletes the displayed Space if it is one not named yet, its form closing with its window.
+    pub fn drop_draft(&mut self) {
+        if let Some(draft) = self.draft.filter(|&draft| self.displayed().id == draft) {
+            self.draft = None;
+            let _ = self.delete_space(draft);
+        }
+    }
+
     /// Whether a Space's form is open (`create_draft_space`).
     pub(crate) fn has_draft(&self) -> bool {
         self.draft.is_some()
@@ -4085,6 +4093,25 @@ mod tests {
         assert_eq!(sidebar.spaces().len(), 2);
         sidebar.rename_space(draft, "Work").unwrap();
         assert_eq!(sidebar.saved().space(draft).unwrap().title, "Work");
+    }
+
+    #[test]
+    fn drops_the_draft_space_displayed() {
+        let mut sidebar = Sidebar::default();
+        let home = sidebar.displayed().clone();
+        sidebar.create_draft_space("Space 2", home.profile).unwrap();
+        sidebar.display(home.id).unwrap();
+        sidebar.drop_draft();
+        assert_eq!(sidebar.spaces().len(), 2);
+        let draft = sidebar.spaces()[1].id;
+        sidebar.display(draft).unwrap();
+        sidebar.drop_draft();
+        assert_eq!(sidebar.spaces().len(), 1);
+        assert_eq!(sidebar.displayed().id, home.id);
+        // A Space named stays.
+        sidebar.create_space("Work", home.profile).unwrap();
+        sidebar.drop_draft();
+        assert_eq!(sidebar.displayed().title, "Work");
     }
 
     #[test]
