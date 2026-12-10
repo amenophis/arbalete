@@ -44,6 +44,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/resource_coordinator/lifecycle_unit_state.mojom.h"
 #include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
+#include "chrome/browser/sessions/exit_type_service.h"
 #include "chrome/browser/tab_list/tab_removed_reason.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_tabrestore.h"
@@ -974,6 +975,11 @@ class Window : public TabStripModelObserver,
         browser_(browser_view->browser()),
         id_(browser_->GetSessionID().id()) {
     HideGoogleUi(browser_->GetProfile()->GetPrefs());
+    // Chrome waits for the user to answer its bubble after a crash, which Arbalete does not show:
+    // letting a lock go answers it.
+    if (auto* exits = ExitTypeService::GetInstanceForProfile(browser_->GetProfile())) {
+      exits->CreateCrashedLock().reset();
+    }
     sidebar_ = [[NSView alloc] init];
     NSView* content = Content();
     // Beside Views' content view, not in it: the content view turns clicks on the empty vertical
