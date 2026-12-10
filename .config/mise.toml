@@ -97,6 +97,7 @@ run = [
   # The //chrome engine's build of the app (decision 0020, step 4).
   "cargo clippy -p arbalete --lib --no-default-features --features chrome -- -D warnings",
   "cargo test --workspace",
+  "cargo test -p arbalete --lib --no-default-features --features chrome",
   "cargo deny check",
 ]
 

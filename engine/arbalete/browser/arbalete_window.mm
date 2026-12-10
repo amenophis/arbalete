@@ -1106,9 +1106,10 @@ class Window : public TabStripModelObserver,
              toView:content.superview];
   }
 
-  // Chrome's keys for a new tab and for its address open the Command Bar instead, and while Peek
-  // shows, its keys for closing a tab and opening a file close Peek and keep its page in a tab:
-  // taken before Chrome's, which go through the same focus manager at normal priority.
+  // Chrome's keys for a new tab and for its address open the Command Bar instead, those for closing
+  // a tab and reopening one go through the app's sidebar, and while Peek shows, those for closing a
+  // tab and opening a file close Peek and keep its page in a tab: taken before Chrome's, which go
+  // through the same focus manager at normal priority.
   void TakeKeys() {
     views::FocusManager* focus = browser_view_->GetFocusManager();
     if (!focus) {
@@ -1116,7 +1117,8 @@ class Window : public TabStripModelObserver,
     }
     for (auto [command, name] : {std::pair{IDC_NEW_TAB, "show-overlay"},
                                  std::pair{IDC_FOCUS_LOCATION, "edit-url"},
-                                 std::pair{IDC_CLOSE_TAB, "close-peek"},
+                                 std::pair{IDC_CLOSE_TAB, "close"},
+                                 std::pair{IDC_RESTORE_TAB, "reopen"},
                                  std::pair{IDC_OPEN_FILE, "keep-peek"}}) {
       const ui::Accelerator* accelerator =
           AcceleratorsCocoa::GetInstance()->GetAcceleratorForCommand(command);
@@ -1134,15 +1136,16 @@ class Window : public TabStripModelObserver,
     if (key == keys_.end()) {
       return false;
     }
-    bool for_peek = key->second == "close-peek" || key->second == "keep-peek";
-    if (for_peek && !peek_) {
+    if (key->second == "keep-peek" && !peek_) {
       return false;
     }
     // Held down, the key would open the Command Bar again and again, clearing what is typed.
     if (accelerator.IsRepeat()) {
       return true;
     }
-    return GetApp()->window_command(id_, key->second.c_str());
+    const std::string name =
+        key->second == "close" && peek_ ? "close-peek" : key->second;
+    return GetApp()->window_command(id_, name.c_str());
   }
   bool CanHandleAccelerators() const override { return true; }
 

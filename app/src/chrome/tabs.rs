@@ -15,6 +15,7 @@
 //! Every change is applied once the current work is done (`changed`), never while Chromium is
 //! calling the app: what the app asks Chromium calls it back at once.
 
+use crate::closed::{self, Closed};
 use crate::command::{Command, MediaAction};
 use crate::engine::{self, ExtensionAction, Page, Window};
 use crate::menu::{self, Action};
@@ -26,12 +27,14 @@ use arbalete_core::easel;
 use arbalete_core::favicon;
 use arbalete_core::sidebar::{Error, NodeId, NodeKind, ProfileId, Sidebar, SpaceId, Tab, View};
 use arbalete_core::store;
+use arbalete_core::undo::Edits;
 use arbalete_core::url_routing::Destination;
 use serde_json::json;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Default)]
 struct App {
@@ -67,6 +70,10 @@ struct App {
     extensions: Vec<ExtensionAction>,
     /// The viewed window's Command Bar, while it shows.
     overlay: Option<Overlay>,
+    /// The tabs closed, the last one at the end, until the app quits.
+    closed: Vec<Closed>,
+    /// The user's sidebar edits, which ⌘Z undoes and ⇧⌘Z redoes.
+    edits: Edits,
 }
 
 /// A window the app drives, and what it shows while another one has the focus.
@@ -93,6 +100,8 @@ thread_local! {
     static STATE_PENDING: Cell<bool> = const { Cell::new(false) };
     static LOADED: Cell<bool> = const { Cell::new(false) };
     static SAVE_POSTED: Cell<bool> = const { Cell::new(false) };
+    /// Whether a command of the user runs, which those it runs are a part of (command).
+    static EDITING: Cell<bool> = const { Cell::new(false) };
 }
 
 fn with<R>(f: impl FnOnce(&App) -> R) -> R {
@@ -674,9 +683,7 @@ pub fn page_closed(page: Page) {
             let space = sidebar.displayed().id;
             sidebar.close_in_place(space, tab).ok().flatten()
         } else {
-            let next = sidebar.next_after_close(tab);
-            let _ = sidebar.remove(tab);
-            next
+            app.remove(tab)
         };
         if selected {
             app.show_next(next);
@@ -704,6 +711,7 @@ pub fn window_command(window: Window, name: &str) -> bool {
     // Chrome's key for opening a file keeps Peek's page in a tab.
     let command = match name {
         "keep-peek" => Ok(Command::KeepPeek { split: false }),
+        "reopen" => Ok(Command::Reopen(0)),
         _ => serde_json::from_value(json!({ "name": name })),
     };
     match command {
@@ -713,8 +721,31 @@ pub fn window_command(window: Window, name: &str) -> bool {
     true
 }
 
-/// What the interface asks, from `window`'s.
+/// What the interface asks, from `window`'s. Like the CEF build's, each of the user's sidebar
+/// edits may be undone.
 pub fn command(window: Window, command: Command) {
+    let undoing = matches!(command, Command::Undo | Command::Redo);
+    if undoing || EDITING.replace(true) {
+        return run_command(window, command);
+    }
+    // As the window views it: undoing shows it so.
+    let before = with_mut(|app| {
+        app.view(window);
+        app.sidebar.clone()
+    });
+    let at = now();
+    run_command(window, command);
+    with_mut(|app| app.edits.record(before, &app.sidebar, at, false));
+    EDITING.set(false);
+}
+
+/// Now, in milliseconds since the Unix epoch.
+fn now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| since.as_millis().try_into().unwrap_or_default())
+}
+
+fn run_command(window: Window, command: Command) {
     // What the interface tells on its own is no sign of the user.
     let user = !matches!(
         command,
@@ -856,7 +887,9 @@ pub fn command(window: Window, command: Command) {
         Command::SeparateAll(split) => update(|app| {
             let _ = app.sidebar.separate_all(split);
         }),
-        Command::CloseSplit(split) => update(|app| app.close_rows(|s| s.remove_split(split))),
+        Command::CloseSplit(split) => {
+            update(|app| app.close_rows(|s| s.remove_split(split)));
+        }
         Command::OpenInSplit(url) => {
             hide_overlay(window);
             update(|app| {
@@ -913,24 +946,66 @@ pub fn command(window: Window, command: Command) {
         Command::DuplicateRow(id) => update(|app| {
             let _ = app.sidebar.duplicate_below(id);
         }),
-        Command::CloseTabsBelow(tab) => update(|app| app.close_rows(|s| s.remove_below(tab))),
-        Command::CloseTabsAbove(tab) => update(|app| app.close_rows(|s| s.remove_above(tab))),
-        Command::CloseOtherTabs(tab) => update(|app| app.close_rows(|s| s.remove_others(tab))),
+        Command::CloseTabsBelow(tab) => {
+            update(|app| app.close_rows(|s| s.remove_below(tab)));
+        }
+        Command::CloseTabsAbove(tab) => {
+            update(|app| app.close_rows(|s| s.remove_above(tab)));
+        }
+        Command::CloseOtherTabs(tab) => {
+            update(|app| app.close_rows(|s| s.remove_others(tab)));
+        }
         Command::DeleteFolder(folder) => {
-            update(|app| app.close_rows(|s| s.remove_folder(folder)));
+            let count = update(|app| app.close_rows(|s| s.remove_folder(folder)));
+            tell_closed(window, "Folder deleted", count);
+        }
+        Command::ClearToday => {
+            let space = with(|app| app.sidebar.displayed().id);
+            let count = update(|app| app.close_rows(|s| s.clear_today(space)));
+            // Arc's words.
+            tell_closed(window, "Cleared Tabs", count);
+        }
+        Command::Reopen(rank) => update(|app| app.reopen(rank)),
+        Command::Undo => update(App::undo),
+        Command::Redo => update(|app| {
+            if app.edits.redo(&mut app.sidebar) {
+                app.front = None;
+            }
+        }),
+        Command::CopyLink => {
+            let url =
+                with(
+                    |app| match &app.sidebar.node(app.sidebar.displayed().selected?)?.kind {
+                        NodeKind::Tab(tab) => Some(tab.url.clone()),
+                        _ => None,
+                    },
+                );
+            if let Some(url) = url {
+                crate::popup_menu::copy(&url);
+                toast(
+                    window,
+                    &json!({ "text": "Copied Current URL", "icon": "link" }),
+                );
+            }
         }
         // The selected tab last, so that the others do not show on the way.
         Command::CloseFolderTabs(folder) => update(|app| {
             let selected = app.sidebar.displayed().selected;
             let mut tabs = app.sidebar.folder_tabs(folder).unwrap_or_default();
             tabs.sort_by_key(|&tab| Some(tab) == selected);
+            let since = SystemTime::now();
             for tab in tabs {
                 app.close(Some(tab), true);
             }
+            closed::join(&mut app.closed, since);
         }),
         Command::RemoveFavorite(tab) => update(|app| {
             if app.sidebar.is_favorite(tab) {
-                app.close_rows(|s| s.remove(tab).map(|()| Vec::new()));
+                let selected = app.sidebar.displayed().selected == Some(tab);
+                let next = app.remove(tab);
+                if selected {
+                    app.show_next(next);
+                }
             }
         }),
         Command::NewFolder(parent) => {
@@ -1173,6 +1248,22 @@ fn perform(action: Action) {
     }
 }
 
+/// Shows a toast over `window`'s page, like the CEF build's (app/src/shell/toasts.rs).
+fn toast(window: Window, toast: &serde_json::Value) {
+    ui::send_surface(window, "toast", "show", &toast.to_string());
+}
+
+/// Tells that `what` closed `count` tabs, if any, which ⌘Z puts back.
+fn tell_closed(window: Window, what: &str, count: usize) {
+    if count > 0 {
+        let text = format!("{what}.");
+        toast(
+            window,
+            &json!({ "key": "closed", "text": text, "keys": "⌘Z", "trailing": "to Undo" }),
+        );
+    }
+}
+
 /// Shows the Command Bar, empty to open a tab or holding the shown tab's address to edit it.
 fn show_overlay(window: Window, edit: bool) {
     let overlay = with(|app| overlay::show(window, &app.sidebar, edit));
@@ -1308,26 +1399,84 @@ impl App {
             let space = self.sidebar.displayed().id;
             self.sidebar.close_in_place(space, tab).ok().flatten()
         } else {
-            let next = sidebar.next_after_close(tab);
-            let _ = sidebar.remove(tab);
-            next
+            self.remove(tab)
         };
         if selected == Some(tab) {
             self.show_next(next);
         }
     }
 
-    /// Removes rows with `remove`; when the selected tab was one of them, shows the tab closing
-    /// it would have shown, if it is left. Like a selection, an unknown row is ignored.
-    fn close_rows(&mut self, remove: impl FnOnce(&mut Sidebar) -> Result<Vec<Tab>, Error>) {
-        let selected = self.sidebar.displayed().selected;
-        let next = selected.and_then(|tab| self.sidebar.next_after_close(tab));
-        if remove(&mut self.sidebar).is_err() {
+    /// Removes a tab, which may be reopened and goes to the archive, and tells the tab to show
+    /// instead.
+    fn remove(&mut self, tab: NodeId) -> Option<NodeId> {
+        let next = self.sidebar.next_after_close(tab);
+        if let Some(closed) = Closed::closing(&mut self.sidebar, tab) {
+            if let Some(space) = self.sidebar.space_of(tab) {
+                self.sidebar
+                    .archive_closed(closed.tab.clone(), space, now());
+            }
+            closed::keep(&mut self.closed, [closed]);
+        }
+        let _ = self.sidebar.remove(tab);
+        next
+    }
+
+    /// Reopens a closed tab, by its rank from the last closed one, where it was, and shows it.
+    fn reopen(&mut self, rank: usize) {
+        let Some(closed) = closed::take(&mut self.closed, rank) else {
+            return;
+        };
+        let was = closed.id;
+        let tab = closed.reopen(&mut self.sidebar);
+        if let Some(was) = was {
+            closed::reopened(&mut self.closed, was, tab);
+        }
+        self.front = None;
+        self.select(tab);
+    }
+
+    /// Undoes the user's last sidebar edit, the tabs it closed no longer to reopen, being back;
+    /// with none left to undo, reopens the tabs closed last.
+    fn undo(&mut self) {
+        if let Some(at) = self.edits.undo(&mut self.sidebar) {
+            let at = UNIX_EPOCH + Duration::from_millis(at);
+            self.closed.retain(|closed| closed.at < at);
+            self.front = None;
             return;
         }
+        for _ in 0..closed::last_together(&self.closed) {
+            self.reopen(0);
+        }
+    }
+
+    /// Removes rows with `remove`; when the selected tab was one of them, shows the tab closing
+    /// it would have shown, if it is left. Like a selection, an unknown row is ignored. The tabs
+    /// may be reopened and go to the archive: how many.
+    fn close_rows(
+        &mut self,
+        remove: impl FnOnce(&mut Sidebar) -> Result<Vec<Tab>, Error>,
+    ) -> usize {
+        let selected = self.sidebar.displayed().selected;
+        let next = selected.and_then(|tab| self.sidebar.next_after_close(tab));
+        let space = self.sidebar.displayed();
+        let (space, profile) = (space.id, space.profile);
+        let Ok(removed) = remove(&mut self.sidebar) else {
+            return 0;
+        };
+        let count = removed.len();
+        for tab in removed.iter().rev() {
+            self.sidebar.archive_closed(tab.clone(), space, now());
+        }
+        let at = SystemTime::now();
+        let removed = removed.into_iter();
+        closed::keep(
+            &mut self.closed,
+            removed.map(|tab| Closed::together(tab, profile, at)),
+        );
         if selected.is_some_and(|tab| self.sidebar.node(tab).is_none()) {
             self.show_next(next.filter(|&tab| self.sidebar.node(tab).is_some()));
         }
+        count
     }
 
     /// Whether a tab's page is loaded.
@@ -1796,6 +1945,49 @@ mod tests {
         let favorites = sidebar.favorites_of(work).unwrap();
         sidebar.move_node(favorite, favorites, 0).unwrap();
         assert_eq!(app.tab_order(), (vec![favorite, pinned, today, other], 2));
+    }
+
+    #[test]
+    fn undoes_an_edit_or_else_reopens_the_tabs_closed_last() {
+        let mut app = App::default();
+        let space = app.sidebar.displayed().id;
+        let today = app.sidebar.displayed().today;
+        for url in ["https://a.example/", "https://b.example/"] {
+            app.sidebar.open_tab(space, url).unwrap();
+        }
+        let rows = |app: &App| app.sidebar.node(today).unwrap().children.len();
+        let before = app.sidebar.clone();
+        let at = super::now();
+        assert_eq!(app.close_rows(|s| s.clear_today(space)), 2);
+        assert_eq!((rows(&app), app.closed.len()), (0, 2));
+        assert_eq!(app.sidebar.archive().len(), 2);
+        app.edits.record(before, &app.sidebar, at, false);
+        app.undo();
+        // Back, so no longer to reopen.
+        assert_eq!((rows(&app), app.closed.len()), (2, 0));
+        // Closed out of the user's commands, as by their pages.
+        for tab in app.sidebar.node(today).unwrap().children.clone() {
+            app.remove(tab);
+        }
+        super::closed::join(&mut app.closed, std::time::UNIX_EPOCH);
+        app.undo();
+        assert_eq!((rows(&app), app.closed.len()), (2, 0));
+    }
+
+    #[test]
+    fn reopens_a_tab_shown_where_it_was() {
+        let mut app = App::default();
+        let space = app.sidebar.displayed().id;
+        let pinned = app.sidebar.displayed().pinned;
+        let tab = app.sidebar.open_tab(space, "https://a.example/").unwrap();
+        app.sidebar.toggle_pin(space, tab).unwrap();
+        app.close(Some(tab), false);
+        assert!(app.sidebar.node(tab).is_none());
+        app.reopen(0);
+        let back = app.sidebar.displayed().selected.unwrap();
+        assert_eq!(app.sidebar.node(pinned).unwrap().children, [back]);
+        app.reopen(0);
+        assert_eq!(app.sidebar.displayed().selected, Some(back));
     }
 
     #[test]

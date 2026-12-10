@@ -2,6 +2,7 @@
 // it, not the binaries, the build script's libraries.
 extern crate arbalete as _;
 
+mod closed;
 mod command;
 mod command_bar;
 mod downloads;
