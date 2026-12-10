@@ -35,11 +35,14 @@ import WebKit
     let layer: NSView
     /// Closes the Command Bar on a click out of it.
     let clicks: Any?
-    /// Places the Command Bar and the permission prompt again as the window or its sidebar
-    /// changes size.
+    /// Places what shows over the page again as the window or its sidebar changes size, and follows
+    /// the window's full screen.
     let resizes: [NSObjectProtocol]
+    /// Floats the sidebar above the page, or reveals it, while the column hides.
+    let floating: SidebarHost
 
     func close() {
+        floating.close()
         onboarding.show(false)
         if let host = model.host { overlays[ObjectIdentifier(host)] = nil }
         if let clicks { NSEvent.removeMonitor(clicks) }
@@ -84,16 +87,12 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
         effect.state = .active
         effect.autoresizingMask = [.width, .height]
         parent.addSubview(effect)
-        let sidebar = FirstClickHost(rootView: SidebarView(model: model))
-        // Up to the window's top, its buttons in its own row: no room kept for a title bar.
-        sidebar.safeAreaRegions = []
-        sidebar.sizingOptions = []
-        sidebar.frame = parent.bounds
-        sidebar.autoresizingMask = [.width, .height]
-        parent.addSubview(sidebar)
         let layer = Layer(frame: frame.bounds)
         layer.autoresizingMask = [.width, .height]
         frame.addSubview(layer, positioned: .above, relativeTo: parent)
+        let floating = SidebarHost(window: host, model: model, docked: sidebarView(model))
+        floating.parent = { [weak layer] in layer }
+        floating.dock(in: parent)
         overlays[ObjectIdentifier(host)] = { [weak layer] in layer }
         let bar = CommandBar(app: model)
         let overlay = commandBarSurface(for: bar, in: host)
@@ -122,43 +121,80 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
             if let host, let overlay, let bar { closeCommandBar(bar, overlay, host, event) }
             return event
         }
-        let resizes = [
+        let scrim = Scrim()
+        var resizes = [
             (NSWindow.didResizeNotification, host as AnyObject),
             (NSView.frameDidChangeNotification, parent),
         ].map { name, object in
             NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) {
-                [weak bar, weak permission, weak parent, weak layer, weak easel] _ in
+                [weak bar, weak permission, weak parent, weak layer, weak easel, weak scrim] _ in
                 MainActor.assumeIsolated {
                     bar?.placeAgain()
                     permission?.placeAgain()
                     placeBoostEditor()
-                    if let parent, let layer { easel?.place(roomFrame(parent, layer)) }
+                    if let parent, let layer {
+                        easel?.place(roomFrame(parent, layer))
+                        scrim?.place(left: roomFrame(parent, layer).minX)
+                    }
                 }
             }
         }
+        // The window's buttons go in full screen, and a revealed sidebar with them.
+        for (name, full) in [
+            (NSWindow.willEnterFullScreenNotification, true),
+            (NSWindow.willExitFullScreenNotification, false),
+        ] {
+            resizes.append(
+                NotificationCenter.default.addObserver(forName: name, object: host, queue: .main) {
+                    [weak model] _ in
+                    MainActor.assumeIsolated {
+                        model?.fullScreen = full
+                        if full { model?.run("conceal-sidebar") }
+                    }
+                })
+        }
         chromeWindows[window] = ChromeWindow(
             model: model, column: parent, commandBar: bar, permissionPrompt: permission,
-            boostEditor: boostEditor, importer: importer, onboarding: OnboardingModel(app: model), easel: easel, capture: capture, toasts: toasts, peek: PeekChrome(in: host, model: model, pageUnder: true), scrim: Scrim(),
+            boostEditor: boostEditor, importer: importer, onboarding: OnboardingModel(app: model), easel: easel, capture: capture, toasts: toasts, peek: PeekChrome(in: host, model: model, pageUnder: true), scrim: scrim,
             surfaces: ["overlay": overlay, "permission": permissionSurface, "import": importSurface],
-            layer: layer, clicks: clicks, resizes: resizes)
+            layer: layer, clicks: clicks, resizes: resizes, floating: floating)
         // ⌥⌘N asks the app, which knows the search engine, for the Command Bar opening a Little
         // Arbalete window.
         chromeNewLittle = { chromeWindows.values.first?.model.run("new-little") }
-        EditMenu.shared.takeItems()
+        MenuItems.shared.take()
         model.run("ready")
     }
 }
 
-/// Chrome's Undo and Redo menu items, which undo typing only, made the CEF build's
-/// (undoTypingOrEdit in app/src/mac.rs): out of a text field, they undo and redo the sidebar's
-/// edits. Their keys reach the menu once the page left them.
-@MainActor private final class EditMenu: NSObject {
-    static let shared = EditMenu()
+/// Chrome's menu items that the sidebar takes, until the app has a menu of its own. Their keys
+/// reach the menu once the page left them.
+///
+/// Undo and Redo, which undo typing only, are made the CEF build's (undoTypingOrEdit in
+/// app/src/mac.rs): out of a text field, they undo and redo the sidebar's edits. Toggle Sidebar
+/// joins the menu of the full screen item, with ⌘S, which Chrome's item saving a page leaves; that
+/// item still runs in a window without a sidebar, like an incognito one.
+@MainActor private final class MenuItems: NSObject {
+    static let shared = MenuItems()
     private static let undo = Selector(("undo:"))
     private static let redo = Selector(("redo:"))
 
-    func takeItems() {
-        for item in (NSApp.mainMenu?.items ?? []).flatMap({ $0.submenu?.items ?? [] }) {
+    /// Chrome's item that saves a page.
+    private var save: NSMenuItem?
+
+    func take() {
+        let items = (NSApp.mainMenu?.items ?? []).flatMap { $0.submenu?.items ?? [] }
+        if let save = items.first(where: {
+            $0.keyEquivalent == "s" && $0.keyEquivalentModifierMask == .command && $0.target !== self
+        }) {
+            save.keyEquivalent = ""
+            self.save = save
+            let toggle = NSMenuItem(
+                title: "Toggle Sidebar", action: #selector(toggleSidebar), keyEquivalent: "s")
+            toggle.target = self
+            let fullScreen = items.first { $0.action == #selector(NSWindow.toggleFullScreen) }
+            (fullScreen ?? save).menu?.insertItem(toggle, at: 0)
+        }
+        for item in items {
             switch item.action {
             case Self.undo: item.action = #selector(undoTypingOrEdit)
             case Self.redo: item.action = #selector(redoTypingOrEdit)
@@ -168,13 +204,23 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
         }
     }
 
+    /// The window the keys go to, with its sidebar: another one, like Little Arbalete's, has none.
+    private var open: ChromeWindow? {
+        let key = NSApp.keyWindow
+        return chromeWindows.values.first { key == nil || $0.model.host === key }
+    }
+
+    @objc func toggleSidebar(_ sender: Any?) {
+        if let open {
+            open.model.run("toggle-sidebar")
+        } else if let save, let action = save.action {
+            NSApp.sendAction(action, to: save.target, from: save)
+        }
+    }
     @objc func undoTypingOrEdit(_ sender: Any?) { run("undo", typing: Self.undo, sender) }
     @objc func redoTypingOrEdit(_ sender: Any?) { run("redo", typing: Self.redo, sender) }
 
     private func run(_ name: String, typing: Selector, _ sender: Any?) {
-        // Another window, like Little Arbalete's, has no sidebar.
-        let key = NSApp.keyWindow
-        let open = chromeWindows.values.first { key == nil || $0.model.host === key }
         if let open, !undoes(open.model.host?.firstResponder, redo: name == "redo") {
             open.model.run(name)
         } else {
@@ -222,6 +268,7 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
 /// Fades the room behind Peek's card, but the card, where the engine shows Peek's page.
 @MainActor final class Scrim: NSView {
     private let shape = CAShapeLayer()
+    private var card: NSRect?
 
     init() {
         super.init(frame: .zero)
@@ -237,6 +284,7 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
 
     /// Fades `layer` right of `left`, but `card`; or goes, without a card.
     func show(_ card: NSRect?, left: CGFloat, in layer: NSView) {
+        self.card = card
         guard let card else { return removeFromSuperview() }
         if superview !== layer { layer.addSubview(self, positioned: .above, relativeTo: nil) }
         frame = layer.bounds
@@ -249,6 +297,11 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
         effectiveAppearance.performAsCurrentDrawingAppearance {
             shape.fillColor = NSColor.windowBackgroundColor.withAlphaComponent(0.7).cgColor
         }
+    }
+
+    /// Fades the room again, which now starts at `left`, while a card shows.
+    func place(left: CGFloat) {
+        if let superview { show(card, left: left, in: superview) }
     }
 }
 
@@ -356,6 +409,33 @@ public func chromeSurface(
         surfaces?[name]?.place(shown, NSRect(x: x, y: y, width: width, height: height))
     }
 }
+
+/// Shows the sidebar of the window `window` above its page, the CEF build's, or the strip that
+/// reveals it along the window's left edge; or neither, once it is docked in Chrome's column.
+@_cdecl("arbalete_ui_chrome_float_sidebar")
+public func chromeFloatSidebar(_ window: Int32, _ docked: Bool, _ floating: Bool, _ revealed: Bool) {
+    MainActor.assumeIsolated {
+        guard let open = chromeWindows[window], let host = open.model.host else { return }
+        // The window's buttons sit in the docked sidebar; a floating one draws its own.
+        host.standardWindowButton(.closeButton)?.superview?.isHidden = !docked
+        if docked {
+            open.floating.dock(in: open.column)
+            open.model.sidebarFloating = false
+            open.model.sidebarBeside = true
+        } else {
+            let frame = NSRect(
+                x: floatInset, y: floatInset, width: open.column.frame.width,
+                height: open.layer.bounds.height - 2 * floatInset)
+            open.floating.place(floating ? frame : nil, floating: true, revealed: revealed)
+        }
+        // What shows over the page's room follows it, as when the column changes size.
+        NotificationCenter.default.post(
+            name: NSView.frameDidChangeNotification, object: open.column)
+    }
+}
+
+/// The floating sidebar's distance from the window's edges (FLOAT_INSET in app/src/shell.rs).
+private let floatInset: CGFloat = 5
 
 /// The window `window`'s size, and where its page starts: after its sidebar, 0 while hidden, and
 /// below a Little Arbalete window's bar; in points. False for a window gone.

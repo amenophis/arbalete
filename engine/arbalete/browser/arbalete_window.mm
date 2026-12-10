@@ -50,6 +50,7 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/cocoa/accelerators_cocoa.h"
 #include "chrome/browser/ui/extensions/extension_popup_types.h"
+#include "chrome/browser/ui/fullscreen_util_mac.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/history/history_service_factory.h"
@@ -113,6 +114,7 @@
 #include "third_party/blink/public/mojom/window_features/window_features.mojom.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/page_transition_types.h"
+#include "ui/compositor/layer.h"
 #include "ui/gfx/image/image.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/focus/focus_manager.h"
@@ -980,6 +982,11 @@ class Window : public TabStripModelObserver,
     column_ = browser_view_->tab_strip_view();
     if (column_) {
       column_->AddObserver(this);
+      // Chrome's tabs under the sidebar never draw, not even the frame it hides at, before the page
+      // takes their place.
+      if (column_->layer()) {
+        column_->layer()->SetOpacity(0);
+      }
       // What extension popups hang from: Views anchors bubbles only to views.
       anchor_ = column_->AddChildView(std::make_unique<views::View>());
       anchor_->SetProperty(views::kViewIgnoredByLayoutKey, true);
@@ -1041,6 +1048,15 @@ class Window : public TabStripModelObserver,
 
   Peek* peek() { return peek_.get(); }
 
+  bool sidebar_shown() const { return sidebar_shown_; }
+
+  // Laid out now, rather than at the next frame: the app then shows its own over the page.
+  void ShowSidebar(bool shown) {
+    sidebar_shown_ = shown;
+    browser_view_->InvalidateLayout();
+    browser_view_->GetWidget()->LayoutRootViewIfNecessary();
+  }
+
   // What Chrome's toolbar button does: runs the action on the active tab, which grants the
   // extension the tab (activeTab), and shows its popup at the sidebar's right edge. Views only
   // takes a corner arrow for it: any other one fails a CHECK.
@@ -1065,7 +1081,7 @@ class Window : public TabStripModelObserver,
     GURL url = extensions::ExtensionActionManager::Get(profile)
                    ->GetExtensionAction(*extension)
                    ->GetPopupUrl(extensions::ExtensionTabUtil::GetTabId(contents));
-    anchor_->SetBounds(column_->width(), y, 1, 1);
+    anchor_->SetBounds(sidebar_.frame.size.width, y, 1, 1);
     ExtensionPopup::ShowPopup(
         browser_,
         extensions::ExtensionViewHostFactory::CreatePopupHost(*extension, url,
@@ -1097,9 +1113,14 @@ class Window : public TabStripModelObserver,
       sidebar_.hidden = YES;
       return;
     }
+    // Chrome empties the column, then hides it. Hidden, the sidebar keeps the width the app gives
+    // the one above the page.
+    sidebar_.hidden = !column_->GetVisible() || column_->size().IsEmpty();
+    if (sidebar_.hidden) {
+      return;
+    }
     NSView* content = Content();
     gfx::Rect r = column_->ConvertRectToWidget(column_->GetLocalBounds());
-    sidebar_.hidden = !column_->GetVisible();
     sidebar_.frame = [content
         convertRect:NSMakeRect(r.x(), content.bounds.size.height - r.bottom(),
                                r.width(), r.height())
@@ -1246,6 +1267,7 @@ class Window : public TabStripModelObserver,
   raw_ptr<views::View> column_ = nullptr;
   raw_ptr<views::View> anchor_ = nullptr;
   NSView* __strong sidebar_ = nil;
+  bool sidebar_shown_ = true;
   Panes panes_{browser_, browser_view_->multi_contents_view()};
   std::unique_ptr<Peek> peek_;
   // The app's commands Chrome's keys run instead of Chrome's own (TakeKeys).
@@ -1757,6 +1779,17 @@ void ToggleDevTools(int32_t window) {
   }
 }
 
+void ShowSidebar(int32_t window, bool shown) {
+  if (Window* open = Find(window)) {
+    open->ShowSidebar(shown);
+  }
+}
+
+bool InPageFullScreen(int32_t window) {
+  Window* open = Find(window);
+  return open && fullscreen_utils::IsInContentFullscreen(open->browser());
+}
+
 bool HasExtension(int32_t window, const char* id) {
   Window* open = Find(window);
   return open && extensions::ExtensionRegistry::Get(open->browser()->GetProfile())
@@ -1958,7 +1991,7 @@ constexpr ArbaleteEngine kEngine = {
     &AnswerPermission, &ShowPanes, &OpenLittle, &OpenPeek, &ClosePeek,
     &PeekPage, &SendDevTools, &MutePage, &ImportHistory, &HasExtension, &InstallExtension,
     &ImportCookies, &ImportPasswords, &OpenWindow,
-    &ToggleDevTools};
+    &ToggleDevTools, &ShowSidebar, &InPageFullScreen};
 
 // Whether the app started, with the first window it drives.
 bool& Started() {
@@ -2087,6 +2120,11 @@ void AttachToBrowserView(BrowserView* browser_view) {
     return;
   }
   new Pending(browser_view);
+}
+
+bool IsSidebarHidden(const BrowserWindowInterface* browser) {
+  auto open = Windows().find(const_cast<BrowserWindowInterface*>(browser));
+  return open != Windows().end() && !open->second->sidebar_shown();
 }
 
 std::optional<gfx::Rect> ActivePane(const BrowserView* browser_view,

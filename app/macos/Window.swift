@@ -238,6 +238,17 @@ final class FirstClickHost<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
+/// The sidebar's view.
+@MainActor func sidebarView(_ model: AppModel) -> NSView {
+    let host = FirstClickHost(rootView: SidebarView(model: model))
+    // Up to the window's top, its buttons in its own row: no room kept for a title bar.
+    host.safeAreaRegions = []
+    // Its frame follows the sidebar's width, which its edge sets: no size of its own.
+    host.sizingOptions = []
+    host.autoresizingMask = [.width, .height]
+    return host
+}
+
 /// The sidebar's top left corner in its window, by window, which its views' frames count from
 /// (inMainWindow in Sidebar.swift).
 @MainActor var sidebarOrigins: [ObjectIdentifier: CGPoint] = [:]
@@ -253,6 +264,8 @@ final class SidebarHost {
     /// Casts its shadow while it floats, which its rounded container would clip.
     private let holder = NSView()
     private let container = NSView()
+    /// The sidebar itself.
+    private let host: NSView
     private let effect = NSVisualEffectView()
     /// Barely there, so that clicks on the sidebar's transparent parts stay in it, rather than
     /// reach Chromium's views under it.
@@ -267,9 +280,12 @@ final class SidebarHost {
     private var rightClicks: Any?
     private var middleClicks: Any?
 
-    init(window: NSWindow, model: AppModel) {
+    /// With `docked`, the sidebar an engine docks in a view of its own (dock): this one only floats
+    /// it, and leaves it its clicks.
+    init(window: NSWindow, model: AppModel, docked: NSView? = nil) {
         self.window = window
         self.model = model
+        host = docked ?? sidebarView(model)
         holder.wantsLayer = true
         holder.isHidden = true
         holder.autoresizingMask = [.height]
@@ -283,19 +299,13 @@ final class SidebarHost {
         effect.blendingMode = .withinWindow
         effect.state = .active
         effect.autoresizingMask = [.width, .height]
-        let host = FirstClickHost(rootView: SidebarView(model: model))
-        // Up to the window's top, its buttons in its own row: no room kept for a title bar.
-        host.safeAreaRegions = []
-        // Its frame follows the sidebar's width, which its edge sets: no size of its own.
-        host.sizingOptions = []
-        host.autoresizingMask = [.width, .height]
         let leave = Tracking()
         leave.autoresizingMask = [.width, .height]
         container.addSubview(leave)
         catcher.autoresizingMask = [.width, .height]
         container.addSubview(catcher)
         container.addSubview(effect)
-        container.addSubview(host)
+        if docked == nil { container.addSubview(host) }
         leave.exited = { [weak self] in
             if self?.revealed == true { model.run("conceal-sidebar") }
         }
@@ -311,6 +321,12 @@ final class SidebarHost {
         }
         // Like Arc's, read in its code: the theme's color, half seen.
         resize.tint = { NSColor(model.themeColor) }
+        // Once the state changed, the displayed Space's: its publisher tells before.
+        watch = model.$state.receive(on: DispatchQueue.main).sink { [container] _ in
+            container.appearance = NSAppearance(
+                named: isDark(model.space?.theme) ? .darkAqua : .aqua)
+        }
+        if docked != nil { return }
         // Right clicks never reach the views under the pointer that want them, the rows and
         // Spaces whose menus they open, only their release does: this hands it over.
         rightClicks = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseUp]) { [weak self] event in
@@ -333,11 +349,18 @@ final class SidebarHost {
             DispatchQueue.main.async { catcher.action() }
             return nil
         }
-        // Once the state changed, the displayed Space's: its publisher tells before.
-        watch = model.$state.receive(on: DispatchQueue.main).sink { [container] _ in
-            container.appearance = NSAppearance(
-                named: isDark(model.space?.theme) ? .darkAqua : .aqua)
-        }
+    }
+
+    /// Gives the sidebar back to the view `column`, which docks it.
+    func dock(in column: NSView) {
+        revealed = false
+        edge.isHidden = true
+        holder.isHidden = true
+        sidebarOrigins[ObjectIdentifier(window)] = nil
+        host.frame = column.bounds
+        column.addSubview(host)
+        // From the first time on, under the panels that open over the page.
+        if let parent = parent(), holder.superview !== parent { parent.addSubview(holder) }
     }
 
     /// Takes it out of its window, which closes.
@@ -346,6 +369,7 @@ final class SidebarHost {
         rightClicks = nil
         if let middleClicks { NSEvent.removeMonitor(middleClicks) }
         middleClicks = nil
+        edge.removeFromSuperview()
         holder.removeFromSuperview()
         sidebarOrigins[ObjectIdentifier(window)] = nil
     }
@@ -388,6 +412,7 @@ final class SidebarHost {
             return
         }
         if holder.superview !== parent { parent.addSubview(holder) }
+        if host.superview !== container { container.addSubview(host) }
         holder.frame = frame
         holder.isHidden = false
         sidebarOrigins[ObjectIdentifier(window)] = frame.origin
@@ -534,6 +559,9 @@ final class Tracking: NSView {
                 rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
                 owner: self))
     }
+
+    /// Clicks reach what is under it, the page along the window's edge.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func mouseEntered(with event: NSEvent) { entered() }
     override func mouseExited(with event: NSEvent) { exited() }

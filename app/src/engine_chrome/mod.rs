@@ -49,6 +49,8 @@ pub struct Engine {
     import_passwords: unsafe extern "C" fn(window: i32, json: *const c_char),
     open_window: unsafe extern "C" fn(window: i32),
     toggle_devtools: unsafe extern "C" fn(window: i32),
+    show_sidebar: unsafe extern "C" fn(window: i32, shown: bool),
+    in_page_full_screen: unsafe extern "C" fn(window: i32) -> bool,
 }
 
 static ENGINE: OnceLock<&'static Engine> = OnceLock::new();
@@ -208,6 +210,16 @@ pub fn open_window(window: Window) {
 /// does.
 pub fn toggle_devtools(window: Window) {
     unsafe { (engine().toggle_devtools)(window.0) };
+}
+
+/// Shows `window`'s sidebar beside its page, or hides it, the page filling the window.
+pub fn show_sidebar(window: Window, shown: bool) {
+    unsafe { (engine().show_sidebar)(window.0, shown) };
+}
+
+/// Whether a page fills `window` in full screen, as a video does.
+pub fn in_page_full_screen(window: Window) -> bool {
+    unsafe { (engine().in_page_full_screen)(window.0) }
 }
 
 /// Whether the extension `id` is installed in `window`'s profile.

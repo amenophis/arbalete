@@ -14,6 +14,7 @@ use crate::extensions;
 use crate::menu::{self, Action};
 use crate::permissions;
 use crate::settings::{self, SIDEBAR_WIDTH, Settings};
+use crate::sidebar_mode::SidebarMode;
 use crate::sidebar_state::{Tree, UI_ORIGIN, favicon_file, favicon_url, icon_url};
 use crate::strings::{chromium, chromium_with};
 use arbalete_core::history::{self, History};
@@ -600,17 +601,6 @@ impl<T> WithBorrow<T> for RefCell<T> {
     fn set(&self, value: T) {
         *self.borrow_mut() = value;
     }
-}
-
-/// The sidebar sits beside the page, or is hidden: then a strip at the window's left edge
-/// reveals it above the page while the pointer is over it. Beside an empty Space's panel, it
-/// floats instead of hiding. For this session only.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum SidebarMode {
-    Shown,
-    Hidden,
-    Revealed,
-    Floating,
 }
 
 impl SidebarMode {

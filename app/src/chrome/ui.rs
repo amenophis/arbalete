@@ -4,6 +4,7 @@
 
 use crate::command::Command;
 use crate::engine::{self, Window};
+use crate::sidebar_mode::SidebarMode;
 use crate::sidebar_state::{UI_ORIGIN, favicon_file};
 use arbalete_core::sidebar::NodeId;
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -37,6 +38,7 @@ unsafe extern "C" {
         top: *mut f64,
     ) -> bool;
     fn arbalete_ui_chrome_sidebar_closed(window: i32);
+    fn arbalete_ui_chrome_float_sidebar(window: i32, docked: bool, floating: bool, revealed: bool);
     fn arbalete_ui_chrome_activate(window: i32);
     fn arbalete_ui_chrome_little(
         window: i32,
@@ -236,6 +238,15 @@ pub fn place(window: Window, surface: &str, frame: Option<[i32; 4]>) {
             height,
         );
     };
+}
+
+/// Shows the window's sidebar above its page, or the strip that reveals it along the window's left
+/// edge, once the engine hid or showed the one beside the page (engine::show_sidebar).
+pub fn float_sidebar(window: Window, mode: SidebarMode) {
+    let revealed = mode == SidebarMode::Revealed;
+    let floating = revealed || mode == SidebarMode::Floating;
+    let docked = mode == SidebarMode::Shown;
+    unsafe { arbalete_ui_chrome_float_sidebar(window.id(), docked, floating, revealed) };
 }
 
 /// The window's size, and where its page starts: after its sidebar, 0 while hidden, and below a
