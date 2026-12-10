@@ -102,7 +102,7 @@ pub fn command(window: Window, command: Command) {
         }
         Command::Little(_, LittleAction::OpenInSpace(space)) => open_in_space(window, space),
         Command::OpenLittleInSpace => open_in_space(window, None),
-        Command::SearchLittle(text) => search(window, "command", &text),
+        Command::SearchLittle(text) => crate::overlay::search(window, "command", &text),
         // Chrome tells the extensions which window has the focus; another profile is not ported.
         _ => {}
     }
@@ -124,18 +124,6 @@ pub fn open_link(url: &str) {
         }
         Destination::MostRecentSpace => crate::tabs::open_from_app(None, url),
         Destination::Space(space) => crate::tabs::open_from_app(Some(space), url),
-    }
-}
-
-/// Gives a Command Bar opening a Little Arbalete window, or editing one's address, its results
-/// for `text`: what it opens it makes of the text itself, with no tab to switch to.
-pub fn search(window: Window, surface: &str, text: &str) {
-    let detail = json!({ "text": text, "tabs": [], "pages": [] });
-    let name = "arbalete:results";
-    if surface == "command" {
-        ui::send_little(window, name, &detail.to_string());
-    } else {
-        ui::send_surface(window, surface, name, &detail.to_string());
     }
 }
 

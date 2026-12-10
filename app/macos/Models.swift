@@ -34,7 +34,7 @@ struct PageState: Decodable {
 }
 
 /// The page's earlier pages, the last one first, or its later ones, the next one first
-/// (show_history_menu in app/src/shell/menus.rs).
+/// (history in app/src/menu.rs).
 struct PageHistory: Decodable {
     var forward: Bool
     var pages: [HistoryPage]

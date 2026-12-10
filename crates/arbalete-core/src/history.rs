@@ -101,20 +101,8 @@ impl History {
     /// address or title holds it, ranked by how they match it, how often and how recently they
     /// were visited (`score`).
     pub fn suggest(&self, text: &str, limit: usize, now: i64) -> rusqlite::Result<Vec<Entry>> {
-        let mut entries = self.matching(text, "visit_count DESC, last_visit DESC", CANDIDATES)?;
-        let text = text.to_lowercase();
-        let scores: Vec<_> = entries
-            .iter()
-            .map(|entry| score(entry, &text, now))
-            .collect();
-        let mut ranked: Vec<_> = scores.into_iter().zip(entries.drain(..)).collect();
-        // The higher score first; between equals, the shorter address, closer to a site's home.
-        ranked.sort_by(|(a, x), (b, y)| b.total_cmp(a).then(x.url.len().cmp(&y.url.len())));
-        Ok(ranked
-            .into_iter()
-            .take(limit)
-            .map(|(_, entry)| entry)
-            .collect())
+        let entries = self.matching(text, "visit_count DESC, last_visit DESC", CANDIDATES)?;
+        Ok(rank(entries, text, limit, now))
     }
 
     /// The `limit` first urls in `order` whose address or title holds `text`, ignoring case.
@@ -151,10 +139,26 @@ impl History {
     }
 }
 
-/// The most visited matches `suggest` ranks: enough to find the best among many.
-const CANDIDATES: usize = 200;
+/// The most visited matches the Command Bar ranks: enough to find the best among many.
+pub const CANDIDATES: usize = 200;
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
+
+/// The `limit` best of `entries` for `text` typed at `now`, the best first (`score`).
+pub fn rank(entries: Vec<Entry>, text: &str, limit: usize, now: i64) -> Vec<Entry> {
+    let text = text.to_lowercase();
+    let mut ranked: Vec<_> = entries
+        .into_iter()
+        .map(|entry| (score(&entry, &text, now), entry))
+        .collect();
+    // The higher score first; between equals, the shorter address, closer to a site's home.
+    ranked.sort_by(|(a, x), (b, y)| b.total_cmp(a).then(x.url.len().cmp(&y.url.len())));
+    ranked
+        .into_iter()
+        .take(limit)
+        .map(|(_, entry)| entry)
+        .collect()
+}
 
 /// How well a page answers `text`, in lowercase, at `now`: its address starting with it counts
 /// most, then a word of its address or title starting with it, then holding it anywhere; times

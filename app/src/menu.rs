@@ -816,6 +816,43 @@ fn item(id: &str, title: &str, action: Action) -> Entry {
     })
 }
 
+/// The pages a history menu lists at most, the nearest first, like Chrome's.
+const HISTORY_MENU_PAGES: usize = 12;
+
+/// What the history menu of the Back button, or of the Forward one, lists: the earlier pages of
+/// `pages`, each an address and a title, the last one first, or the later ones, the next one
+/// first. `icon` tells where a page's icon is.
+pub fn history(
+    pages: &[(String, String)],
+    current: usize,
+    forward: bool,
+    icon: impl Fn(&str) -> Option<String>,
+) -> serde_json::Value {
+    let pages: Vec<_> = history_offsets(pages.len(), current, forward)
+        .into_iter()
+        .map(|offset| {
+            let (url, title) = &pages[(current as i32 + offset) as usize];
+            let title = if title.is_empty() { url } else { title };
+            serde_json::json!({ "offset": offset, "title": title, "favicon": icon(url) })
+        })
+        .collect();
+    serde_json::json!({ "forward": forward, "pages": pages })
+}
+
+/// How far each page a history menu lists is from the current one, among `count` pages: the
+/// nearest first, at most `HISTORY_MENU_PAGES`.
+fn history_offsets(count: usize, current: usize, forward: bool) -> Vec<i32> {
+    let pages = if forward {
+        count - current - 1
+    } else {
+        current
+    };
+    let sign = if forward { 1 } else { -1 };
+    (1..=pages.min(HISTORY_MENU_PAGES) as i32)
+        .map(|offset| sign * offset)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1459,5 +1496,15 @@ mod tests {
         assert!(build(&sidebar, Target::Node(unknown)).is_none());
         let unknown = serde_json::from_str("999").unwrap();
         assert!(build(&sidebar, Target::Space(unknown)).is_none());
+    }
+
+    #[test]
+    fn history_offsets_list_the_nearest_pages_first() {
+        assert_eq!(history_offsets(4, 2, false), [-1, -2]);
+        assert_eq!(history_offsets(4, 2, true), [1]);
+        assert_eq!(history_offsets(1, 0, false), [] as [i32; 0]);
+        assert_eq!(history_offsets(1, 0, true), [] as [i32; 0]);
+        assert_eq!(history_offsets(30, 20, false).len(), HISTORY_MENU_PAGES);
+        assert_eq!(history_offsets(30, 20, false).last(), Some(&-12));
     }
 }

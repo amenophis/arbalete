@@ -221,9 +221,6 @@ pub fn menu_at(x: f64, y: f64) -> bool {
     true
 }
 
-/// The pages a history menu lists at most, the nearest first, like Chrome's.
-const HISTORY_MENU_PAGES: usize = 12;
-
 /// Shows the page's earlier pages, the last one first, or its later ones, the next one first,
 /// with their titles and icons, in a popover under the button right-clicked, like Arc's: picking
 /// one goes straight to it (Command::GoInHistory).
@@ -232,42 +229,15 @@ pub(super) fn show_history_menu(browser: Page, forward: bool) {
     let Some(current) = pages.iter().position(|page| page.current) else {
         return;
     };
-    // Like the Command Bar's pages, each shows the icon Chromium found for it or its site.
+    let pages: Vec<_> = pages
+        .into_iter()
+        .map(|page| (page.url, page.title))
+        .collect();
     let profile = displayed_profile();
     let dir = profile_dir(profile);
-    let chromium = favicon::chromium(&dir);
-    let pages: Vec<_> = history_offsets(pages.len(), current, forward)
-        .into_iter()
-        .map(|offset| {
-            let page = &pages[(current as i32 + offset) as usize];
-            let favicon = chromium
-                .as_ref()
-                .and_then(|db| favicon::of_page(&dir, db, &page.url))
-                .map(|source| icon_url(profile, &source));
-            let title = if page.title.is_empty() {
-                &page.url
-            } else {
-                &page.title
-            };
-            json!({ "offset": offset, "title": title, "favicon": favicon })
-        })
-        .collect();
-    let detail = json!({ "forward": forward, "pages": pages });
+    let icon = page_icons(profile, Some(dir.clone()), &dir);
+    let detail = crate::menu::history(&pages, current, forward, icon);
     send_surface("sidebar", "arbalete:history", &detail.to_string());
-}
-
-/// How far each page a history menu lists is from the current one, among `count` pages: the
-/// nearest first, at most `HISTORY_MENU_PAGES`.
-fn history_offsets(count: usize, current: usize, forward: bool) -> Vec<i32> {
-    let pages = if forward {
-        count - current - 1
-    } else {
-        current
-    };
-    let sign = if forward { 1 } else { -1 };
-    (1..=pages.min(HISTORY_MENU_PAGES) as i32)
-        .map(|offset| sign * offset)
-        .collect()
 }
 
 /// Goes `offset` pages back, if negative, or forward in the page's history, like the page's own
@@ -279,16 +249,6 @@ pub(super) fn go_in_history(browser: Page, offset: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn history_offsets_list_the_nearest_pages_first() {
-        assert_eq!(history_offsets(4, 2, false), [-1, -2]);
-        assert_eq!(history_offsets(4, 2, true), [1]);
-        assert_eq!(history_offsets(1, 0, false), [] as [i32; 0]);
-        assert_eq!(history_offsets(1, 0, true), [] as [i32; 0]);
-        assert_eq!(history_offsets(30, 20, false).len(), HISTORY_MENU_PAGES);
-        assert_eq!(history_offsets(30, 20, false).last(), Some(&-12));
-    }
 
     /// A window, in points.
     const SIZE: Size = Size {

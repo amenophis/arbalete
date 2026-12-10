@@ -19,7 +19,9 @@
 #include "base/environment.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
+#include "base/i18n/case_conversion.h"
 #include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
@@ -29,10 +31,12 @@
 #include "base/scoped_observation.h"
 #include "base/strings/string_view_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/bind_post_task.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "components/history/core/browser/history_service.h"
+#include "components/history/core/browser/url_database.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/extensions/extension_action_runner.h"
 #include "chrome/browser/extensions/webstore_install_with_prompt.h"
@@ -1331,6 +1335,8 @@ class Little : public TabStripModelObserver,
     [bar_ removeFromSuperview];
   }
 
+  int32_t id() const { return id_; }
+
  private:
   // Lays the bar over the toolbar, from the window's top, where AppKit keeps it as the window
   // changes size.
@@ -1455,6 +1461,19 @@ Window* Find(int32_t window) {
   for (auto& [browser, open] : Windows()) {
     if (open->id() == window) {
       return open.get();
+    }
+  }
+  return nullptr;
+}
+
+// The profile of a window the app drives, or of a Little Arbalete window.
+Profile* ProfileOf(int32_t window) {
+  if (Window* open = Find(window)) {
+    return open->browser()->GetProfile();
+  }
+  for (auto& [browser, little] : Littles()) {
+    if (little->id() == window) {
+      return browser->GetProfile();
     }
   }
   return nullptr;
@@ -1774,6 +1793,86 @@ void ImportHistory(int32_t window, const char* json) {
           open->browser()->GetProfile()->GetWeakPtr()));
 }
 
+// The `count` most visited web pages whose address or title holds `text`, its case folded, but
+// those Chrome hides from its own lists, like the redirects of frames.
+base::ListValue VisitedPages(const std::u16string& text,
+                             size_t count,
+                             history::URLDatabase* database) {
+  history::URLRows rows;
+  history::URLDatabase::URLEnumerator all;
+  if (database && database->InitURLEnumeratorForEverything(&all)) {
+    for (history::URLRow row; all.GetNextURL(&row);) {
+      if (!row.hidden() && row.url().SchemeIsHTTPOrHTTPS() &&
+          (base::i18n::FoldCase(base::UTF8ToUTF16(row.url().spec())).contains(text) ||
+           base::i18n::FoldCase(row.title()).contains(text))) {
+        rows.push_back(row);
+      }
+    }
+  }
+  std::ranges::sort(rows, std::greater(), [](const history::URLRow& row) {
+    return std::pair(row.visit_count(), row.last_visit());
+  });
+  base::ListValue pages;
+  for (const history::URLRow& row : rows) {
+    if (pages.size() == count) {
+      break;
+    }
+    pages.Append(base::DictValue()
+                     .Set("url", row.url().spec())
+                     .Set("title", row.title())
+                     .Set("visits", row.visit_count())
+                     .Set("last", row.last_visit().InMillisecondsFSinceUnixEpoch()));
+  }
+  return pages;
+}
+
+void FindHistory(int32_t window,
+                 const char* text,
+                 int32_t count,
+                 ArbaleteHistoryAnswer answer,
+                 void* context) {
+  Profile* profile = ProfileOf(window);
+  history::HistoryService* service =
+      profile ? HistoryServiceFactory::GetForProfile(profile, ServiceAccessType::EXPLICIT_ACCESS)
+              : nullptr;
+  if (!service) {
+    answer(context, "", "[]");
+    return;
+  }
+  auto reply = base::BindPostTaskToCurrentDefault(base::BindOnce(
+      [](ArbaleteHistoryAnswer answer, void* context, const std::string& directory,
+         const std::string& pages) { answer(context, directory.c_str(), pages.c_str()); },
+      answer, context, profile->GetPath().value()));
+  service->ScheduleDBTaskForUI(base::BindOnce(
+      [](const std::u16string& text, size_t count,
+         base::OnceCallback<void(const std::string&)> reply, history::HistoryBackend*,
+         history::URLDatabase* database) {
+        std::move(reply).Run(
+            base::WriteJson(VisitedPages(text, count, database)).value_or("[]"));
+      },
+      base::i18n::FoldCase(base::UTF8ToUTF16(text)), base::saturated_cast<size_t>(count),
+      std::move(reply)));
+}
+
+void PageHistory(int32_t page, ArbaleteHistoryAnswer answer, void* context) {
+  content::WebContents* contents = ContentsOf(page);
+  if (!contents) {
+    answer(context, "", "[]");
+    return;
+  }
+  content::NavigationController& history = contents->GetController();
+  base::ListValue pages;
+  for (int i = 0; i < history.GetEntryCount(); ++i) {
+    content::NavigationEntry* entry = history.GetEntryAtIndex(i);
+    pages.Append(base::DictValue()
+                     .Set("url", entry->GetVirtualURL().spec())
+                     .Set("title", entry->GetTitle())
+                     .Set("offset", i - history.GetCurrentEntryIndex()));
+  }
+  answer(context, contents->GetBrowserContext()->GetPath().value().c_str(),
+         base::WriteJson(pages).value_or("[]").c_str());
+}
+
 void OpenWindow(int32_t window) {
   if (Window* open = Find(window)) {
     chrome::NewWindow(open->browser());
@@ -2022,7 +2121,7 @@ constexpr ArbaleteEngine kEngine = {
     &PeekPage, &SendDevTools, &MutePage, &ImportHistory, &HasExtension, &InstallExtension,
     &ImportCookies, &ImportPasswords, &OpenWindow,
     &ToggleDevTools, &ShowSidebar, &InPageFullScreen, &ApplySettings,
-    &KeepAwake};
+    &KeepAwake, &FindHistory, &PageHistory};
 
 // Whether the app started, with the first window it drives.
 bool& Started() {

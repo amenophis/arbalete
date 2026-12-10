@@ -19,6 +19,10 @@
 extern "C" {
 #endif
 
+// Answers a question about history, once, on the main thread: `profile`, the directory of the
+// page's or the window's profile, empty without one, and `pages`, a list.
+typedef void (*ArbaleteHistoryAnswer)(void* context, const char* profile, const char* pages);
+
 // What the app calls in Chromium.
 typedef struct {
   // Opens `url` in a new background tab at the end of the window's tabs: its page, or 0 for a
@@ -121,6 +125,16 @@ typedef struct {
   // Adds `site`, a URL filter, to those whose tabs the window's profile keeps loaded, or takes it
   // away.
   void (*keep_awake)(int32_t window, const char* site, bool on);
+  // The web pages the window's profile visited, or a Little Arbalete window's, whose address or title holds `text`, ignoring case, the
+  // `count` most visited: a list of {"url", "title", "visits", "last"}, as `import_history` takes.
+  void (*find_history)(int32_t window,
+                       const char* text,
+                       int32_t count,
+                       ArbaleteHistoryAnswer answer,
+                       void* context);
+  // The page's own history, at once: a list of {"url", "title", "offset"} in order, each entry's
+  // place from the current one, as `go_page` takes.
+  void (*page_history)(int32_t page, ArbaleteHistoryAnswer answer, void* context);
 } ArbaleteEngine;
 
 // What Chromium calls in the app.

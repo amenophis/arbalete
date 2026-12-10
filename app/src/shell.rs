@@ -5,6 +5,7 @@ use crate::command::{
     Button, ButtonView, Command, DownloadAction, ExtensionTarget, HitTarget, InspectorPanel,
     LittleAction, MediaAction, PeekAction, Setting, ShortcutEdit, SiteData, Target,
 };
+use crate::command_bar::site;
 use crate::downloads::{self, Download};
 use crate::engine::{
     self, Auth, Decision, Disposition, DownloadControl, DownloadInfo, MediaRequest, MenuParams,
@@ -15,7 +16,7 @@ use crate::menu::{self, Action};
 use crate::permissions;
 use crate::settings::{self, SIDEBAR_WIDTH, Settings};
 use crate::sidebar_mode::SidebarMode;
-use crate::sidebar_state::{Tree, UI_ORIGIN, favicon_file, favicon_url, icon_url};
+use crate::sidebar_state::{Tree, UI_ORIGIN, favicon_file, favicon_url, page_icons};
 use crate::strings::{chromium, chromium_with};
 use arbalete_core::history::{self, History};
 use arbalete_core::import::browsers::{self, Family};
@@ -990,13 +991,6 @@ fn now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     since_epoch.as_millis().try_into().unwrap_or(i64::MAX)
-}
-
-/// The site of a url: its host and port, or the url itself when it has no host, like about:blank.
-fn site(url: &str) -> &str {
-    url.split_once("://")
-        .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
-        .unwrap_or(url)
 }
 
 /// Counts one of the app's own pages made.
