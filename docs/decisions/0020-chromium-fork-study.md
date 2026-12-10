@@ -1025,8 +1025,33 @@ Decided on 2026-12-09: this engine's app takes the CEF build's identity now, so 
   `--no-default-browser-check`, so Chromium's welcome page and its default browser bar never
   show. `16-infobar_utils-cc.patch` drops the bar saying that Google API keys are missing:
   Arbalete ships without them on purpose.
+  The first flag also turns off Chromium's help bubbles and its offer to install the app when it
+  runs from its disk image.
 
 A development bundle of this engine and one of the CEF build share an identifier, so only one of
 them should be installed or registered as the default browser at a time; they share their
 preferences (`NSUserDefaults`) too. macOS asks this engine's app again for what it allowed
 Chromium, such as reading the Documents folder.
+
+## 31. Undoing and reopening (step 4)
+
+Decided on 2026-12-10. The sidebar's edits undo and redo, and the tabs closed reopen, as in the CEF
+build, from the app's model rather than Chrome's:
+
+- **Closed tabs** are the app's own list, which both engines now share (`app/src/closed.rs`): the last
+  25, until the app quits, each going back in its folder, section or split. Chrome's own list
+  (`TabRestoreService`) knows nothing of Spaces, folders or splits. A tab a page, an extension or
+  Chrome's menu closes joins it too. Tabs closed go to the archive, which the library will show.
+- **Undo and redo** take the sidebar back and forth (`arbalete_core::undo`). Each command of the user
+  that changes it is one edit, those it runs on the way included.
+- **The keys**: ⌘W and ⇧⌘T go to the app's sidebar, taken as ⌘T is (section 12): a tab closed with
+  ⌘W is an edit like another. Chrome's Undo and Redo menu items become the CEF build's
+  (`ChromeSidebar.swift`): a page gets ⌘Z first, a text field, an Easel or the Boost editor's code
+  undoes its own, and the sidebar the rest.
+- **Out of the user's commands**, as a page or an extension closes its tab, the edits before can no
+  longer be undone, as in the CEF build: ⌘Z then reopens what closed last.
+- **Clear Today** and **Copy URL** in the Command Bar work as in the CEF build, with their toasts.
+
+No new patch nor call in the C interface. Not ported yet: the history of a tab reopened, whose page
+loads afresh (the CEF build keeps the page for a while), and putting back a deleted Space once the
+sidebar changed out of the user's commands.
