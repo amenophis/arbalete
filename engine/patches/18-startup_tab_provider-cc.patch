@@ -1,0 +1,17 @@
+diff --git a/chrome/browser/ui/startup/startup_tab_provider.cc b/chrome/browser/ui/startup/startup_tab_provider.cc
+index df5b77eccf..11230fc7fb 100644
+--- a/chrome/browser/ui/startup/startup_tab_provider.cc
++++ b/chrome/browser/ui/startup/startup_tab_provider.cc
+@@ -128,10 +128,8 @@ StartupTabs StartupTabProviderImpl::GetResetTriggerTabs(
+ StartupTabs StartupTabProviderImpl::GetPinnedTabs(
+     const base::CommandLine& command_line,
+     Profile* profile) const {
+-  return GetPinnedTabsForState(
+-      StartupBrowserCreator::GetSessionStartupPref(command_line, profile),
+-      PinnedTabCodec::ReadPinnedTabs(profile),
+-      ProfileHasOtherTabbedBrowser(profile));
++  // Arbalete restores its own tabs at launch, the pinned ones among them.
++  return StartupTabs();
+ }
+ 
+ StartupTabs StartupTabProviderImpl::GetPreferencesTabs(

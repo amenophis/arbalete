@@ -1020,8 +1020,6 @@ class Window : public TabStripModelObserver,
       column_->RemoveObserver(this);
     }
     GetApp()->window_closed(id_);
-    // Chrome keeps the pinned tabs to open them again at launch: the app restores its own.
-    browser_->GetProfile()->GetPrefs()->ClearPref(prefs::kPinnedTabs);
     [sidebar_ removeFromSuperview];
   }
 
