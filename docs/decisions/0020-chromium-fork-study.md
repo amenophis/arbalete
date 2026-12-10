@@ -611,8 +611,7 @@ window's `TabStripModel`, with no new patch:
   title, nothing loaded) and discarded as Chrome discards one (`TabLifecycleUnitExternal::DiscardTab`), so
   extensions see it as `discarded`; showing it loads it in place. `restore_page` is the interface's call.
 - **The session** is saved to the CEF build's store soon after each change and when the window closes, and
-  restored at launch, in `ARBALETE_DATA_DIR` only until this engine ships. The setting not to restore the
-  Today tabs is not ported yet.
+  restored at launch, in `ARBALETE_DATA_DIR` only until this engine ships.
 
 Checked in a hidden copy on a scratch profile and data directory, with a generated session and a probe
 extension: only the selected tab loads at startup; switching Spaces, selecting a Today tab, a pinned tab
@@ -729,8 +728,8 @@ The app takes the Apple event that Chrome's own handler would open in a tab of i
 AppKit has installed its own handler at launch; while the app has no window, Chrome opens one for it. The Command Bar opening a window is the CEF build's,
 and so is ⌥⌘N, which opens it from any app as the settings say.
 
-Not ported yet: opening the page again in another profile, the extensions' menu, ⌥⌘N while the app has
-no window, and the setting for ⌥⌘N, read once at launch. A link that comes as Chrome launches, before
+Not ported yet: opening the page again in another profile, the extensions' menu, and ⌥⌘N while the app
+has no window. A link that comes as Chrome launches, before
 its first window, still opens in a tab, Chrome's way.
 
 ## 17. Peek (step 4)
@@ -1077,3 +1076,33 @@ Space it floats instead of hiding. Both engines share these rules (`app/src/side
 Not ported yet: the slides of the sidebar and the page, which move at once; resizing the sidebar; the
 toast that tells of a tab opened behind while the sidebar is hidden; a second ⌘S taking the key back
 from a page that keeps it, which comes with the shortcuts' settings.
+
+## 33. The settings (step 4)
+
+Decided on 2026-12-10. Arbalete › Settings… (⌘,) and the Command Bar open the CEF build's settings
+window, rather than Chrome's page, which All Settings, under a profile, still opens. Both engines share
+what it shows and changes (`app/src/settings.rs`). It offers only what this engine applies.
+
+- **Chrome applies its own settings** where it has the same ones. Warning before quitting is
+  Chrome's, which asks to hold ⌘Q, instead of the CEF build's question; its menu item goes, so that
+  the settings window alone changes it. Saving memory is its Memory Saver. The app sets both as each
+  window opens and at each change, so a change made in Chrome's own page lasts until then only.
+- **Memory Saver saves less than the CEF build.** It unloads a tab hidden for 4 hours; the CEF build
+  pauses it after 5 minutes and unloads it after an hour. It never unloads a pinned tab, which
+  Arbalete's favorites and pinned tabs are to Chrome, nor the tabs its own rules protect, like those of
+  sites allowed to notify.
+- **The sites kept awake** join Chrome's list of sites to keep active, which also keeps those added in
+  Chrome's page.
+- **Two calls** in the C interface, `apply_settings` and `keep_awake`. No new patch.
+- **Archiving** works as in the CEF build: a "Today" tab left unshown longer than its profile allows
+  is archived, checked every minute. The tabs any window shows count as shown.
+- **Restoring the session**, turned off, starts every Space without its "Today" tabs, on the Command
+  Bar.
+- **The Command Bar** now gets the sites its site search knows, which the settings change.
+- **⌥⌘N** follows its setting at once, and the settings tell when another app has it.
+
+Not ported yet, and left out of the window: the Shortcuts pane, with how ⌘1 to ⌘9 count, which comes
+with the app's menu; creating and deleting profiles, and a profile's download location, which come with
+profiles of their own in Chrome, as one Chrome profile holds them all for now; and the search engine's
+suggestions, which the Command Bar does not show yet. The site controls, which keep a site awake, are
+not ported either: the settings only let such a site sleep again.
