@@ -20,6 +20,7 @@ import WebKit
     let boostEditor: BoostEditorModel
     /// The import assistant, over the room.
     let importer: ImportModel
+    let themePicker: ThemePickerModel
     /// The welcome flow, in a window of its own in front of this one.
     let onboarding: OnboardingModel
     /// The board of the Easel tab shown, over the room, and the capture veil over the page.
@@ -31,6 +32,7 @@ import WebKit
     let scrim: Scrim
     /// The panels above the page, by name, like "overlay", the Command Bar's.
     let surfaces: [String: Surface]
+    let appearance: SpaceAppearance
     /// Holds the panels, over the window: beside Chrome's content view rather than in it, whose
     /// hit test would keep their clicks.
     let layer: NSView
@@ -85,13 +87,7 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
         guard let host = parent.window, let frame = parent.superview else { return }
         let model = AppModel(window: UInt32(bitPattern: window), send: send)
         model.host = host
-        // As the CEF build's docked sidebar shows the window's blur.
-        let effect = NSVisualEffectView(frame: parent.bounds)
-        effect.material = .sidebar
-        effect.blendingMode = .behindWindow
-        effect.state = .active
-        effect.autoresizingMask = [.width, .height]
-        parent.addSubview(effect)
+        parent.addSubview(BackdropView(frame: parent.bounds, model: model))
         let layer = Layer(frame: frame.bounds)
         layer.autoresizingMask = [.width, .height]
         frame.addSubview(layer, positioned: .above, relativeTo: parent)
@@ -110,6 +106,11 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
         let importer = ImportModel(app: model)
         let importSurface = Surface(in: host, radius: 16) { ImportView(model: importer) }
         importSurface.takesKeyboard = true
+        let themePicker = ThemePickerModel(app: model)
+        let surfaces = [
+            "overlay": overlay, "permission": permissionSurface, "import": importSurface,
+            "theme": themePickerSurface(for: themePicker, in: host),
+        ]
         let boostEditor = BoostEditorModel(in: host, app: model)
         // The page's room, right of the sidebar, which the panel keeps to.
         let placeBoostEditor = { [weak parent, weak layer, weak boostEditor] in
@@ -167,8 +168,9 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
         }
         chromeWindows[window] = ChromeWindow(
             model: model, column: parent, commandBar: bar, permissionPrompt: permission,
-            boostEditor: boostEditor, importer: importer, onboarding: OnboardingModel(app: model), easel: easel, capture: capture, toasts: toasts, peek: PeekChrome(in: host, model: model, pageUnder: true), scrim: scrim,
-            surfaces: ["overlay": overlay, "permission": permissionSurface, "import": importSurface],
+            boostEditor: boostEditor, importer: importer, themePicker: themePicker, onboarding: OnboardingModel(app: model), easel: easel, capture: capture, toasts: toasts, peek: PeekChrome(in: host, model: model, pageUnder: true), scrim: scrim,
+            surfaces: surfaces,
+            appearance: SpaceAppearance(model: model, window: host, surfaces: Array(surfaces.values)),
             layer: layer, clicks: clicks, resizes: resizes, floating: floating,
             library: library, viewer: viewer)
         // ⌥⌘N asks the app, which knows the search engine, for the Command Bar opening a Little
@@ -284,12 +286,11 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
 /// Holds the docked sidebar while it shows the library, wider than the column, which Chrome keeps
 /// under 400 points: over the edge of the page, or over all of it but a strip for the Spaces. The
 /// CEF build moves the page aside instead. Floats the sidebar too, as wide.
-@MainActor private final class LibraryPanel: NSVisualEffectView {
+@MainActor private final class LibraryPanel: BackdropView {
     /// How much wider than the sidebar the library is, and the page's strip its Spaces leave
     /// (LIBRARY_WIDTH and LIBRARY_STRIP in the CEF build's app/src/shell).
     private static let wider: CGFloat = 180
     private static let strip: CGFloat = 46
-    private let model: AppModel
     private let sidebar: SidebarHost
     private weak var column: NSView?
     private var watch: [AnyCancellable] = []
@@ -300,13 +301,10 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
 
     /// Under what shows later in `layer`.
     init(model: AppModel, sidebar: SidebarHost, column: NSView, in layer: NSView) {
-        self.model = model
         self.sidebar = sidebar
         self.column = column
-        super.init(frame: .zero)
-        material = .sidebar
-        blendingMode = .behindWindow
-        state = .active
+        super.init(frame: .zero, model: model)
+        autoresizingMask = []
         isHidden = true
         layer.addSubview(self, positioned: .below, relativeTo: nil)
         // Once they changed: their publishers tell before.
@@ -503,6 +501,7 @@ public func chromeEvent(
         case "permission": open.permissionPrompt.handle(name, detail)
         case "boost": open.boostEditor.handle(name, detail)
         case "import": open.importer.handle(name, detail)
+        case "theme": open.themePicker.handle(name, detail)
         case "toast": open.toasts.show(json: detail, over: roomFrame(open.column, open.layer))
         // The welcome flow, in front of the window, which waits behind it.
         case "onboarding" where name == "arbalete:show":

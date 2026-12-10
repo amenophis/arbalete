@@ -28,6 +28,7 @@ mod settings;
 mod shell;
 mod sidebar_mode;
 mod sidebar_state;
+mod spaces;
 mod strings;
 #[cfg(target_os = "macos")]
 mod swipe;

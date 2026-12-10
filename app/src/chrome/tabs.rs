@@ -106,6 +106,8 @@ thread_local! {
     static SAVE_POSTED: Cell<bool> = const { Cell::new(false) };
     /// Whether a command of the user runs, which those it runs are a part of (command).
     static EDITING: Cell<bool> = const { Cell::new(false) };
+    /// Whether the last command changed a Space's theme.
+    static THEMING: Cell<bool> = const { Cell::new(false) };
 }
 
 fn with<R>(f: impl FnOnce(&App) -> R) -> R {
@@ -333,14 +335,20 @@ pub fn change_settings(change: impl FnOnce(&mut crate::settings::Settings)) {
 }
 
 /// The saved session, or a new one; a file that cannot be read is set aside, so that the next
-/// save does not overwrite it.
+/// save does not overwrite it, and its icons are kept.
 fn load_session() -> store::Session {
     let Some(dir) = data_dir() else {
         return store::Session::default();
     };
     let path = dir.join(store::FILE_NAME);
     match store::load(&path) {
-        Ok(session) => session.unwrap_or_default(),
+        Ok(session) => {
+            let mut session = session.unwrap_or_default();
+            favicon::sweep(&mut session.sidebar, |id| {
+                profile_dir(id).unwrap_or_default()
+            });
+            session
+        }
         Err(error) => {
             eprintln!("cannot restore the session: {error:?}");
             crate::settings::keep_broken(&path);
@@ -459,8 +467,11 @@ pub fn window_closed(window: Window) {
     // The window's tabs closed with it untold: the model keeps them, which the first window left
     // then holds; the last window's, as at quitting, the session.
     let last = with(|app| app.open.len() == 1);
+    with_mut(|app| {
+        app.view(window);
+        app.sidebar.drop_draft();
+    });
     if last {
-        with_mut(|app| app.view(window));
         save();
     }
     with_mut(|app| {
@@ -797,7 +808,14 @@ pub fn window_command(window: Window, name: &str) -> bool {
 /// What the interface asks, from `window`'s. Like the CEF build's, each of the user's sidebar
 /// edits may be undone.
 pub fn command(window: Window, command: Command) {
+    // Nothing to paint here, and it comes between the changes of a theme.
+    if matches!(command, Command::WindowColors { .. }) {
+        return;
+    }
     let undoing = matches!(command, Command::Undo | Command::Redo);
+    if undoing {
+        THEMING.set(false);
+    }
     if undoing || EDITING.replace(true) {
         return run_command(window, command);
     }
@@ -807,8 +825,11 @@ pub fn command(window: Window, command: Command) {
         app.sidebar.clone()
     });
     let at = now();
+    // A theme changes at each move of the picker's dots, which undoes as one.
+    let theme = matches!(command, Command::SetSpaceTheme(..));
+    let continued = THEMING.replace(theme) && theme;
     run_command(window, command);
-    with_mut(|app| app.edits.record(before, &app.sidebar, at, false));
+    with_mut(|app| app.edits.record(before, &app.sidebar, at, continued));
     EDITING.set(false);
 }
 
@@ -823,7 +844,6 @@ fn run_command(window: Window, command: Command) {
     let user = !matches!(
         command,
         Command::Ready
-            | Command::WindowColors { .. }
             | Command::OverlayHeight(_)
             | Command::MenuTargets { .. }
             | Command::PermissionPromptHeight(_)
@@ -1298,6 +1318,15 @@ fn run_command(window: Window, command: Command) {
         | Command::DeleteBoost(_)
         | Command::PeekBoost(_)
         | Command::SendBoosts => crate::boosts::command(window, command),
+        Command::CreateSpace { .. }
+        | Command::RenameSpace(..)
+        | Command::SetSpaceEmoji(..)
+        | Command::SetSpaceSite(..)
+        | Command::SetSpaceImage(..)
+        | Command::SetSpaceTheme(..)
+        | Command::HideFavoritesHint(_)
+        | Command::ShowThemePicker(..)
+        | Command::HideThemePicker => crate::spaces_ui::command(window, command),
         Command::ShowSettings(_)
         | Command::HideSettings
         | Command::SettingsReady

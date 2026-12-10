@@ -87,7 +87,7 @@ pub fn of_page(profile_dir: &Path, chromium: &Connection, page_url: &str) -> Opt
 }
 
 /// Forgets the icons of tabs whose file is missing, as an older session's icon urls, and deletes
-/// the files no tab or Space of their profile shows any more. Errors are left for the next launch.
+/// the files no tab, archived tab or Space of their profile shows any more. Errors are left for the next launch.
 pub fn sweep(sidebar: &mut Sidebar, profile_dir: impl Fn(ProfileId) -> PathBuf) {
     let profiles: Vec<_> = sidebar.profiles().iter().map(|p| p.id).collect();
     for profile in profiles {
@@ -108,6 +108,18 @@ pub fn sweep(sidebar: &mut Sidebar, profile_dir: impl Fn(ProfileId) -> PathBuf) 
             .filter(|space| space.profile == profile)
             .filter_map(|space| Some(file_name(space.cached_icon()?)))
             .collect();
+        // An archived tab whose Space is gone may be another profile's: kept in each.
+        shown.extend(
+            sidebar
+                .archive()
+                .iter()
+                .filter(|archived| {
+                    sidebar
+                        .profile_of_space(archived.space)
+                        .is_none_or(|of| of == profile)
+                })
+                .filter_map(|archived| Some(file_name(archived.tab.favicon.as_deref()?))),
+        );
         for (id, name) in tabs {
             if files.contains(&name) {
                 shown.insert(name);
@@ -163,6 +175,16 @@ mod tests {
         let before = write_image(&profile_dir, b"old").unwrap();
         let image = write_image(&profile_dir, b"new").unwrap();
         sidebar.set_space_emoji(other, &image).unwrap();
+        // And an archived tab's.
+        let mut tab = sidebar.tabs().next().unwrap().1.clone();
+        tab.favicon = Some("https://archived.example/favicon.ico".into());
+        sidebar.add_archived(vec![crate::sidebar::Archived {
+            tab,
+            space,
+            archived_at: 1,
+            manual: false,
+        }]);
+        write(&profile_dir, "https://archived.example/favicon.ico", b"png").unwrap();
         sweep(&mut sidebar, |p| {
             assert_eq!(p, profile);
             profile_dir.clone()
@@ -177,6 +199,7 @@ mod tests {
         assert!(!path(&profile_dir, "https://gone.example/favicon.ico").exists());
         assert!(path(&profile_dir, "https://space.example/favicon.ico").exists());
         assert!(path(&profile_dir, &image).exists());
+        assert!(path(&profile_dir, "https://archived.example/favicon.ico").exists());
         assert!(!path(&profile_dir, &before).exists());
     }
 
