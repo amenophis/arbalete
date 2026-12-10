@@ -559,7 +559,7 @@ struct CommandBarView: View {
                         }
                     if let site = bar.offered {
                         SiteHint(site: site) { _ = bar.searchSite() }
-                    } else {
+                    } else if !onChromeEngine {
                         // Like Arc's, it tells where suggestions come from as the pointer reaches it.
                         Button { bar.informing = true } label: {
                             Image(systemName: "info").font(.system(size: 11, weight: .bold))

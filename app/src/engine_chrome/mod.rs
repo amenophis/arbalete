@@ -51,6 +51,8 @@ pub struct Engine {
     toggle_devtools: unsafe extern "C" fn(window: i32),
     show_sidebar: unsafe extern "C" fn(window: i32, shown: bool),
     in_page_full_screen: unsafe extern "C" fn(window: i32) -> bool,
+    apply_settings: unsafe extern "C" fn(warn: bool, suspend: bool),
+    keep_awake: unsafe extern "C" fn(window: i32, site: *const c_char, on: bool),
 }
 
 static ENGINE: OnceLock<&'static Engine> = OnceLock::new();
@@ -220,6 +222,20 @@ pub fn show_sidebar(window: Window, shown: bool) {
 /// Whether a page fills `window` in full screen, as a video does.
 pub fn in_page_full_screen(window: Window) -> bool {
     unsafe { (engine().in_page_full_screen)(window.0) }
+}
+
+/// Sets the settings Chrome applies itself: whether it warns before quitting, and whether it
+/// unloads the tabs left aside.
+pub fn apply_settings(warn: bool, suspend: bool) {
+    unsafe { (engine().apply_settings)(warn, suspend) };
+}
+
+/// Keeps the pages of `site`, a host and maybe a port, loaded in `window`'s profile, or no longer.
+pub fn keep_awake(window: Window, site: &str, on: bool) {
+    // Chrome's filter takes a host for its subdomains too, but after a dot.
+    if let Ok(site) = CString::new(format!(".{site}")) {
+        unsafe { (engine().keep_awake)(window.0, site.as_ptr(), on) };
+    }
 }
 
 /// Whether the extension `id` is installed in `window`'s profile.

@@ -128,10 +128,11 @@ enum Destination: Codable, Hashable {
 @MainActor
 final class SettingsModel: ObservableObject {
     @Published var detail: SettingsDetail?
-    @Published var pane = panes[0].title
+    @Published var pane = allPanes[0].title
     /// The list of sites the Command Bar searches shows, over the General pane.
     @Published var siteSearchShown = false
-    let app: AppModel
+    /// The window its commands come from: another one takes over as it closes, on //chrome.
+    var app: AppModel
     private var window: NSWindow?
 
     init(app: AppModel) {
@@ -164,6 +165,8 @@ final class SettingsModel: ObservableObject {
             self?.pane = pane
             window?.title = pane
         }
+        // Without what the //chrome engine does not apply yet (decision 0020, section 33).
+        if onChromeEngine { window.panes.removeAll { $0.title == "Shortcuts" } }
         window.showPanes(selected: pane)
         window.contentView = NSHostingView(rootView: SettingsView(settings: self))
         window.center()
@@ -184,7 +187,7 @@ final class SettingsModel: ObservableObject {
 }
 
 /// The settings' panes, in the toolbar like Arc's: a symbol above each title.
-private let panes = [
+private let allPanes = [
     (title: "General", symbol: "gearshape"),
     (title: "Profiles", symbol: "person"),
     (title: "Links", symbol: "macwindow.on.rectangle"),
@@ -193,6 +196,7 @@ private let panes = [
 ]
 
 final class SettingsWindow: NSWindow, NSWindowDelegate, NSToolbarDelegate {
+    fileprivate var panes = allPanes
     var closed: () -> Void = {}
     var escaped: () -> Void = {}
     var select: (String) -> Void = { _ in }
@@ -439,7 +443,9 @@ private struct AdvancedSettings: View {
                     TileSwitch(
                         tile: ("leaf", Color(red: 0.0, green: 0.52, blue: 0.99)),
                         label: "Save memory with tabs left aside",
-                        note: "A tab hidden for 5 minutes is paused, then unloaded after an hour. Tabs playing media, using the camera or the microphone, and the sites kept awake never are.",
+                        note: onChromeEngine
+                            ? "A tab hidden for 4 hours is unloaded. Favorites, pinned tabs, tabs playing sound, using the camera or the microphone, and the sites kept awake never are."
+                            : "A tab hidden for 5 minutes is paused, then unloaded after an hour. Tabs playing media, using the camera or the microphone, and the sites kept awake never are.",
                         isOn: binding(general.suspendTabs, "suspend-tabs"))
                     if general.suspendTabs {
                         ForEach(general.awakeSites, id: \.self) { site in
@@ -822,14 +828,18 @@ private struct ProfilesSettings: View {
         if let detail = settings.detail {
             let profile = detail.profiles.first { $0.id == picked.wrappedValue } ?? detail.profiles.first
             SettingsPage {
-                Text("Profiles help keep your data separate across Spaces — like history, logins, cookies, and extensions. You can use any Profile across one or more Spaces.")
-                    .font(.system(size: 13))
-                    .lineSpacing(3)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.bottom, 12)
+                // On //chrome, one Chrome profile holds every profile's data for now.
+                if !onChromeEngine {
+                    Text("Profiles help keep your data separate across Spaces — like history, logins, cookies, and extensions. You can use any Profile across one or more Spaces.")
+                        .font(.system(size: 13))
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.bottom, 12)
+                }
                 HStack(alignment: .top, spacing: 10) {
                     ProfileList(
-                        detail: detail, picked: profile?.id, pick: { picked.wrappedValue = $0 },
+                        detail: detail, editable: !onChromeEngine, picked: profile?.id,
+                        pick: { picked.wrappedValue = $0 },
                         create: { settings.app.newProfile(for: nil, names: detail.profiles.map(\.name)) },
                         rename: rename, delete: delete)
                         .frame(width: 205)
@@ -863,6 +873,8 @@ private struct ProfilesSettings: View {
 /// and under them the buttons creating one, deleting the picked one and renaming it.
 private struct ProfileList: View {
     let detail: SettingsDetail
+    /// Profiles can be created and deleted.
+    let editable: Bool
     let picked: Int?
     let pick: (Int) -> Void
     let create: () -> Void
@@ -902,13 +914,15 @@ private struct ProfileList: View {
             }
             Rectangle().fill(settingsLine).frame(height: 1)
             HStack(spacing: 0) {
-                footerButton("plus", help: "Create a new Profile", action: create)
-                Rectangle().fill(settingsLine).frame(width: 1, height: 16)
-                footerButton("minus", help: undeletable ?? "Delete this Profile") {
-                    profile.map(delete)
+                if editable {
+                    footerButton("plus", help: "Create a new Profile", action: create)
+                    Rectangle().fill(settingsLine).frame(width: 1, height: 16)
+                    footerButton("minus", help: undeletable ?? "Delete this Profile") {
+                        profile.map(delete)
+                    }
+                    .disabled(undeletable != nil)
+                    Rectangle().fill(settingsLine).frame(width: 1, height: 16)
                 }
-                .disabled(undeletable != nil)
-                Rectangle().fill(settingsLine).frame(width: 1, height: 16)
                 footerButton("rectangle.and.pencil.and.ellipsis", help: "Rename your Profile") {
                     profile.map(rename)
                 }
@@ -983,12 +997,14 @@ private struct ProfileDetail: View {
                 SettingsRow(label: "Manage search", height: 43) {
                     Button("Search Settings…") { open("chrome://settings/searchEngines") }
                 }
-                SettingsLine()
-                SettingsSwitch(
-                    label: "Include search engine suggestions",
-                    isOn: Binding(
-                        get: { profile.searchSuggestions },
-                        set: { settings.app.run("set-search-suggestions", profile.id, $0) }))
+                if !onChromeEngine {
+                    SettingsLine()
+                    SettingsSwitch(
+                        label: "Include search engine suggestions",
+                        isOn: Binding(
+                            get: { profile.searchSuggestions },
+                            set: { settings.app.run("set-search-suggestions", profile.id, $0) }))
+                }
             }
             SettingsCard {
                 SettingsRow(label: "Archive tabs after", height: 44) {
@@ -1001,10 +1017,12 @@ private struct ProfileDetail: View {
                     .labelsHidden()
                     .fixedSize()
                 }
-                SettingsLine()
-                SettingsRow(label: "Download location", height: 43) {
-                    DownloadLocationPicker(location: profile.downloadLocation) { location in
-                        settings.app.run("set-download-location", profile.id, jsonObject(location))
+                if !onChromeEngine {
+                    SettingsLine()
+                    SettingsRow(label: "Download location", height: 43) {
+                        DownloadLocationPicker(location: profile.downloadLocation) { location in
+                            settings.app.run("set-download-location", profile.id, jsonObject(location))
+                        }
                     }
                 }
             }

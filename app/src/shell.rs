@@ -22,8 +22,8 @@ use arbalete_core::import::browsers::{self, Family};
 use arbalete_core::import::{self, Choice, safari};
 use arbalete_core::search::SearchEngine;
 use arbalete_core::sidebar::{
-    ArchiveAfter, Color, DeletedSpace, DownloadLocation, Error, NodeId, NodeKind, ProfileId,
-    Sidebar, SpaceId, SplitLayout, Tab, View as WindowView,
+    Color, DeletedSpace, DownloadLocation, Error, NodeId, NodeKind, ProfileId, Sidebar, SpaceId,
+    SplitLayout, Tab, View as WindowView,
 };
 use arbalete_core::store::Place;
 use arbalete_core::undo::Edits;

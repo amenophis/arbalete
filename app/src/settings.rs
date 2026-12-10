@@ -1,8 +1,11 @@
 //! The app's settings, the same for every profile, kept in a file of their own. A profile's own
 //! settings, like its search engine, are kept with it in the sidebar.
 
-use arbalete_core::search::Site;
+use crate::command::Setting;
+use arbalete_core::search::{SearchEngine, Site};
+use arbalete_core::sidebar::{ArchiveAfter, Sidebar};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::{collections::BTreeMap, fs, io, path::Path};
 
 /// The settings' file name in the data directory.
@@ -124,6 +127,58 @@ impl Default for Settings {
     }
 }
 
+impl Settings {
+    /// Turns a setting of the settings window on or off.
+    pub fn set(&mut self, setting: Setting, on: bool) {
+        *match setting {
+            Setting::WarnBeforeQuit => &mut self.warn_before_quit,
+            Setting::LittleHotkey => &mut self.little_hotkey,
+            Setting::RestoreSession => &mut self.restore_session,
+            Setting::SuspendTabs => &mut self.suspend_tabs,
+            Setting::PictureInPicture => &mut self.picture_in_picture,
+            Setting::NinthSidebarItem => &mut self.ninth_sidebar_item,
+            Setting::CountFavorites => &mut self.count_favorites,
+        } = on;
+    }
+
+    /// Keeps a site's pages from being suspended, or lets them be again.
+    pub fn keep_awake(&mut self, site: String, on: bool) {
+        self.awake_sites.retain(|awake| *awake != site);
+        if on {
+            self.awake_sites.push(site);
+            self.awake_sites.sort();
+        }
+    }
+
+    /// What the settings window shows (SettingsDetail in app/macos/Settings.swift): the settings,
+    /// each profile's, the search engines and the Spaces. Each engine adds its shortcuts.
+    pub fn detail(&self, sidebar: &Sidebar) -> serde_json::Value {
+        let engines: Vec<_> = SearchEngine::ALL
+            .iter()
+            .map(|engine| json!({ "id": engine, "name": engine.name() }))
+            .collect();
+        let profiles: Vec<_> = sidebar
+            .profiles()
+            .iter()
+            .map(|p| json!({ "id": p.id, "name": p.name, "color": p.color, "searchEngine": p.search_engine, "searchSuggestions": p.search_suggestions, "archiveAfter": p.archive_after, "downloadLocation": p.download_location }))
+            .collect();
+        let delays: Vec<_> = ArchiveAfter::ALL
+            .iter()
+            .map(|after| json!({ "id": after, "name": after.name() }))
+            .collect();
+        // URL Routing's destinations: every Space, named with its profile.
+        let spaces: Vec<_> = sidebar
+            .spaces()
+            .iter()
+            .map(|space| {
+                let profile = sidebar.profiles().iter().find(|p| p.id == space.profile);
+                json!({ "id": space.id, "title": space.title, "emoji": space.emoji, "profile": profile.map(|p| &p.name) })
+            })
+            .collect();
+        json!({ "settings": self, "engines": engines, "delays": delays, "profiles": profiles, "spaces": spaces, "urlRouting": sidebar.url_routing() })
+    }
+}
+
 /// Writes the settings atomically: a crash while saving leaves the previous file intact.
 pub fn save(settings: &Settings, path: &Path) -> io::Result<()> {
     let json = serde_json::to_vec_pretty(settings).map_err(io::Error::other)?;
@@ -156,6 +211,17 @@ pub fn keep_broken(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_a_site_awake_once_until_it_may_sleep_again() {
+        let mut settings = Settings::default();
+        for site in ["b.com", "a.com", "b.com"] {
+            settings.keep_awake(site.into(), true);
+        }
+        assert_eq!(settings.awake_sites, ["a.com", "b.com"]);
+        settings.keep_awake("a.com".into(), false);
+        assert_eq!(settings.awake_sites, ["b.com"]);
+    }
 
     #[test]
     fn gives_shortcuts_arcs_default_priorities() {

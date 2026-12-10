@@ -51,6 +51,8 @@ mod popup_menu;
 mod scripting;
 #[allow(dead_code)]
 mod settings;
+#[path = "chrome/settings_ui.rs"]
+mod settings_ui;
 mod sidebar_mode;
 mod sidebar_state;
 #[path = "chrome/tabs.rs"]

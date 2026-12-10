@@ -50,6 +50,9 @@ unsafe extern "C" {
     fn arbalete_ui_chrome_little_bar(search: *const c_char);
     fn arbalete_ui_chrome_watch_links(open: extern "C" fn(url: *const c_char) -> bool);
     fn arbalete_ui_little_hotkey(on: bool) -> bool;
+    fn arbalete_ui_chrome_settings(window: i32, pane: *const c_char);
+    fn arbalete_ui_chrome_settings_detail(detail: *const c_char);
+    fn arbalete_ui_settings(shown: bool, pane: *const c_char);
     fn arbalete_ui_chrome_peek(window: i32, shown: bool, x: f64, y: f64, width: f64, height: f64);
     fn arbalete_ui_chrome_easel(window: i32, tab: i64, easel: *const c_char);
     fn arbalete_ui_chrome_easel_closed(tab: i64);
@@ -169,9 +172,28 @@ pub fn show_little_bar(search: &str) {
     }
 }
 
-/// Registers ⌥⌘N to open Little Arbalete from any app, or unregisters it.
-pub fn little_hotkey(on: bool) {
-    unsafe { arbalete_ui_little_hotkey(on) };
+/// Registers ⌥⌘N to open Little Arbalete from any app, or unregisters it; false if another app has
+/// it.
+pub fn little_hotkey(on: bool) -> bool {
+    unsafe { arbalete_ui_little_hotkey(on) }
+}
+
+/// Opens the settings window, whose commands come from `window`, on the pane titled `pane` if any.
+pub fn show_settings(window: Window, pane: Option<&str>) {
+    let pane = pane.and_then(|pane| CString::new(pane).ok());
+    let pane = pane.as_ref().map_or(std::ptr::null(), |pane| pane.as_ptr());
+    unsafe { arbalete_ui_chrome_settings(window.id(), pane) };
+}
+
+pub fn hide_settings() {
+    unsafe { arbalete_ui_settings(false, std::ptr::null()) };
+}
+
+/// Sends the settings window the settings, as JSON (Settings::detail).
+pub fn send_settings(detail: &str) {
+    if let Ok(detail) = CString::new(detail) {
+        unsafe { arbalete_ui_chrome_settings_detail(detail.as_ptr()) };
+    }
 }
 
 /// Takes the links other apps ask to open, which Chrome would open in a tab of its last window:

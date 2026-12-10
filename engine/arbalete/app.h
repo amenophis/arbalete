@@ -115,6 +115,12 @@ typedef struct {
   void (*show_sidebar)(int32_t window, bool shown);
   // Whether a page fills the window in full screen, as a video does.
   bool (*in_page_full_screen)(int32_t window);
+  // Sets the settings Chrome applies itself: whether it warns before quitting, and whether its
+  // Memory Saver unloads the tabs left aside.
+  void (*apply_settings)(bool warn, bool suspend);
+  // Adds `site`, a URL filter, to those whose tabs the window's profile keeps loaded, or takes it
+  // away.
+  void (*keep_awake)(int32_t window, const char* site, bool on);
 } ArbaleteEngine;
 
 // What Chromium calls in the app.

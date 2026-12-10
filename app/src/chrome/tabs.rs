@@ -184,9 +184,17 @@ pub fn profile_dir(profile: ProfileId) -> Option<PathBuf> {
 
 pub fn window_opened(window: Window, sidebar: *mut c_void) {
     if !LOADED.replace(true) {
+        engine::post(check_archive);
         let session = load_session();
         with_mut(|app| {
             app.sidebar = session.sidebar;
+            // Without restoring the session, every Space starts without "Today" tabs.
+            if !settings().restore_session {
+                let spaces: Vec<_> = app.sidebar.spaces().iter().map(|s| s.id).collect();
+                for space in spaces {
+                    let _ = app.sidebar.clear_today(space);
+                }
+            }
             app.place = session.place;
             app.windows = session.windows;
         });
@@ -212,15 +220,43 @@ pub fn window_opened(window: Window, sidebar: *mut c_void) {
         app.open.len() == 1
     });
     ui::attach(window, sidebar);
+    crate::settings_ui::window_opened(window, first);
     if first {
-        // ⌥⌘N opens Little Arbalete from any app, as the settings in the data directory say:
-        // not without one, as in a scratch copy.
-        ui::little_hotkey(data_dir().is_some() && settings().little_hotkey);
         ui::watch_links();
-    } else {
+    }
+    // Nor does the first one show a tab when the settings restore none.
+    let empty = with(|app| app.sidebar.displayed().selected.is_none());
+    if !first || (empty && !settings().restore_session) {
         show_overlay(window, false);
     }
     changed();
+}
+
+/// How often the "Today" tabs left unshown are archived, as in the CEF build.
+const ARCHIVE_CHECK_MS: i64 = 60_000;
+
+/// Archives the "Today" tabs left unshown longer than their profile allows, which a toast tells,
+/// then again every minute. The tabs the windows show count as shown now.
+fn check_archive() {
+    let now = now();
+    let archived = with_mut(|app| {
+        app.touch_shown(now);
+        app.sidebar.archive_due(now)
+    });
+    if archived > 0 {
+        changed();
+        if let Some(window) = focused_window() {
+            let tabs = if archived == 1 { "tab" } else { "tabs" };
+            let text = format!("Auto archived {archived} {tabs}");
+            toast(window, &json!({ "text": text, "icon": "archivebox" }));
+        }
+    }
+    engine::post_delayed(ARCHIVE_CHECK_MS, check_archive);
+}
+
+/// Changes the sidebar's model, for a setting kept with it, and saves the change.
+pub fn change_sidebar<R>(change: impl FnOnce(&mut Sidebar) -> R) -> R {
+    update(|app| change(&mut app.sidebar))
 }
 
 /// Reads the sidebar's model.
@@ -1197,6 +1233,18 @@ fn run_command(window: Window, command: Command) {
         | Command::SetBoostActive(..)
         | Command::RenameBoost(..)
         | Command::DeleteBoost(_) => crate::boosts::command(window, command),
+        Command::ShowSettings(_)
+        | Command::HideSettings
+        | Command::SettingsReady
+        | Command::SetSetting(..)
+        | Command::KeepAwake(..)
+        | Command::SetSiteSearches(_)
+        | Command::RemoveSiteSearch(_)
+        | Command::RenameProfile(..)
+        | Command::SetArchiveAfter(..)
+        | Command::SetSearchEngine(..)
+        | Command::SetUrlRouting(_)
+        | Command::ProfilePage(..) => crate::settings_ui::command(window, command),
         // The rest is not ported to //chrome yet.
         _ => {}
     }
@@ -1358,6 +1406,15 @@ impl App {
         self.strays.remove(&page);
         if let Some(tab) = self.tabs.remove(&page) {
             self.pages.remove(&tab);
+        }
+    }
+
+    /// Notes that the tabs the windows show do so at `now`.
+    fn touch_shown(&mut self, now: u64) {
+        for (&page, &tab) in &self.tabs {
+            if crate::media::is_shown(page) {
+                self.sidebar.touch(tab, now);
+            }
         }
     }
 
@@ -1623,6 +1680,8 @@ fn restore(window: Window, tab: NodeId, url: &str, title: &str) -> Option<Page> 
 /// opening its page if it has none; every other tab in the first window, discarded; the pages of
 /// tabs gone closed; the tabs in sidebar order.
 fn sync() {
+    // The tabs left count as shown until now, and those shown from now on.
+    with_mut(|app| app.touch_shown(now()));
     // The focused window first, which takes the page it shows from another window.
     let focused = with(|app| app.focused);
     let windows: Vec<Window> = with(|app| {
@@ -1706,6 +1765,7 @@ fn sync() {
         let (pages, pinned) = with(|app| app.order(window));
         engine::arrange_pages(window, &pages, pinned);
     }
+    with_mut(|app| app.touch_shown(now()));
 }
 
 /// Makes `window`, viewed, show its view: the selected tab's page active, opened if it has

@@ -3,8 +3,8 @@
 //! tab's address, and switches to an open tab, as the CEF build's does (app/src/shell/overlay.rs).
 //! Chrome's keys for a new tab and for its address open it.
 //!
-//! Not ported yet: history pages, the search engine's suggestions, the sites a text names, the
-//! tab switcher and a Little Arbalete window's bar.
+//! Not ported yet: history pages, the search engine's suggestions, the tab switcher and a Little
+//! Arbalete window's bar.
 
 use crate::command_bar::{OVERLAY_ROW, frame, open_tabs};
 use crate::engine::Window;
@@ -77,6 +77,11 @@ pub fn search(window: Window, sidebar: &Sidebar, text: &str) {
             json!({ "id": id, "url": tab.url, "title": tab.label(), "favicon": favicon })
         })
         .collect();
-    let detail = json!({ "text": text, "tabs": tabs, "pages": [] });
+    // The site the text names, which Tab searches, and every site, as in the CEF build.
+    let sites = crate::tabs::settings().site_searches;
+    let engines = arbalete_core::search::engine_sites();
+    let site = arbalete_core::search::find(&engines, text)
+        .or_else(|| arbalete_core::search::find(&sites, text));
+    let detail = json!({ "text": text, "tabs": tabs, "pages": [], "site": site, "sites": sites, "engines": engines });
     ui::send_surface(window, "overlay", "arbalete:results", &detail.to_string());
 }
