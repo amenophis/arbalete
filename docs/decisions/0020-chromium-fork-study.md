@@ -649,7 +649,7 @@ What a day of browsing asks of the window, beyond driving its tabs from the side
   folder made a Space, a Space made a folder, the pinned address, removing a favorite or a Space, and
   dragging Spaces into another order. Closing a tab and dragging rows within or between Spaces were ported
   with the tabs. What needs a part of the window not ported yet, like splits, muting,
-  profiles, GitHub folders and themes, does nothing yet. The interface
+  profiles and GitHub folders, does nothing yet. The interface
   does not grow.
 - **Every window** the app drives, not only the first: each has its own sidebar and its own view of the
   model, its displayed Space and each Space's selected tab, as in the CEF build. A new window, Chrome's or
@@ -1134,8 +1134,7 @@ downloads, Spaces, Boosts and archived tabs, opened from the sidebar's button an
   capture there. Both engines share how a capture is kept (`app/src/downloads.rs`).
 - **No new patch nor call** in the C interface.
 
-Not ported yet: the swipes that open and close the library; its slide; and what its Spaces ask of parts
-missing elsewhere too: a new Space, a Space's theme and its profile.
+Not ported yet: the swipes that open and close the library; its slide; and a Space's profile.
 
 ## 35. History (step 4)
 
@@ -1156,3 +1155,26 @@ Decided on 2026-12-10. Chrome keeps the history, and the app keeps none of its o
 - **One Chrome profile** holds the history of every profile of the sidebar, until profiles are ported.
 
 The interface grows by `find_history` and `page_history`. No new patch.
+
+## 36. Creating Spaces and their themes (step 4)
+
+Decided on 2026-12-10. A new Space, its name, its icon and its theme are the CEF build's: the form in
+the sidebar, the icon picker and the theme picker (`app/macos/SpaceDraft.swift`, `EmojiPicker.swift`,
+`ThemePicker.swift`). Both engines share how a Space is made and where its picker shows
+(`app/src/spaces.rs`).
+
+- **The sidebar shows the Space's colors**, over the desktop blurred through the window, and so does the
+  library. The CEF build tints its whole window. Here Chrome paints the rest, around the page, in its own
+  colors: the theme's do not reach it yet.
+- **Light or dark**, when the focused window's Space forces it, applies to the panels, the pages and
+  Chrome's own interface, as in the CEF build: Chrome follows the app's appearance.
+- **A site's icon** for a Space comes from Chrome's database of icons, as the history's do. An image
+  picked is kept in the profile's folder. Icons that nothing shows any more, the archived tabs included,
+  are deleted at launch.
+- **A theme's changes** undo as one, as the dots are dragged.
+- **A window closing** on the form of a new Space drops the Space, as Cancel does.
+- **No new patch nor call** in the C interface.
+
+Not ported yet: the swipe past the last Space, which creates one; and a Space's profile, as one Chrome
+profile holds them all for now: the form, the menu and the library name it, but picking another does
+nothing.
