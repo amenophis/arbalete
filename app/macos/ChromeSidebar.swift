@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import WebKit
 
 // The interface of a window on the //chrome engine (decision 0020, step 4): the CEF build's
 // sidebar, SidebarView, over the column Chrome keeps for its vertical tabs, and its Command Bar,
@@ -143,7 +144,58 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
         // ⌥⌘N asks the app, which knows the search engine, for the Command Bar opening a Little
         // Arbalete window.
         chromeNewLittle = { chromeWindows.values.first?.model.run("new-little") }
+        EditMenu.shared.takeItems()
         model.run("ready")
+    }
+}
+
+/// Chrome's Undo and Redo menu items, which undo typing only, made the CEF build's
+/// (undoTypingOrEdit in app/src/mac.rs): out of a text field, they undo and redo the sidebar's
+/// edits. Their keys reach the menu once the page left them.
+@MainActor private final class EditMenu: NSObject {
+    static let shared = EditMenu()
+    private static let undo = Selector(("undo:"))
+    private static let redo = Selector(("redo:"))
+
+    func takeItems() {
+        for item in (NSApp.mainMenu?.items ?? []).flatMap({ $0.submenu?.items ?? [] }) {
+            switch item.action {
+            case Self.undo: item.action = #selector(undoTypingOrEdit)
+            case Self.redo: item.action = #selector(redoTypingOrEdit)
+            default: continue
+            }
+            item.target = self
+        }
+    }
+
+    @objc func undoTypingOrEdit(_ sender: Any?) { run("undo", typing: Self.undo, sender) }
+    @objc func redoTypingOrEdit(_ sender: Any?) { run("redo", typing: Self.redo, sender) }
+
+    private func run(_ name: String, typing: Selector, _ sender: Any?) {
+        // Another window, like Little Arbalete's, has no sidebar.
+        let key = NSApp.keyWindow
+        let open = chromeWindows.values.first { key == nil || $0.model.host === key }
+        if let open, !undoes(open.model.host?.firstResponder, redo: name == "redo") {
+            open.model.run(name)
+        } else {
+            NSApp.sendAction(typing, to: nil, from: sender)
+        }
+    }
+
+    /// Whether the focused view has something of its own to undo, or to redo.
+    private func undoes(_ responder: NSResponder?, redo: Bool) -> Bool {
+        guard let view = responder as? NSView else { return false }
+        if view is NSText {
+            return (redo ? view.undoManager?.canRedo : view.undoManager?.canUndo) ?? false
+        }
+        // The Boost editor's code.
+        if view is WKWebView { return true }
+        // Chromium's view of a page tells the type of its focused field, 0 for none.
+        let field = "textInputType"
+        if view.responds(to: Selector(field)) { return view.value(forKey: field) as? Int != 0 }
+        // An Easel's board; or Chrome's own interface, once in a text field, like its find bar's.
+        return view.responds(to: Self.undo)
+            && (!(view is NSTextInputClient) || view.inputContext != nil)
     }
 }
 

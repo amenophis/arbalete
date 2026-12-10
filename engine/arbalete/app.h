@@ -123,8 +123,8 @@ void arbalete_engine_window_opened(int32_t window, void* sidebar);
 void arbalete_engine_window_closed(int32_t window);
 // The window's keys ask for a command of the app's interface, by its name
 // (app/src/command.rs): "show-overlay" for Chrome's new tab keys, "edit-url" for its address
-// keys, which then open the Command Bar instead. False if the app does not drive the window,
-// whose keys stay Chrome's.
+// keys, which then open the Command Bar instead, "close" and "reopen" for those closing and
+// reopening a tab. False if the app does not drive the window, whose keys stay Chrome's.
 bool arbalete_engine_window_command(int32_t window, const char* command);
 
 // The page shows in the window: it opened there, or moved there from another window. `opener`

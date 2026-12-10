@@ -224,15 +224,8 @@ fn close_keeping(tab: Option<NodeId>, keep_pinned: bool) {
 /// Removes an open tab, which may be reopened, and returns the tab to show instead.
 fn remove_tab(tab: NodeId) -> Option<NodeId> {
     let next = STATE.with_borrow_mut(|state| {
-        let profile = state.sidebar.profile_of(tab).expect("an open tab");
-        let closed = Closed {
-            id: Some(tab),
-            tab: state.sidebar.tab_mut(tab).expect("an open tab").clone(),
-            profile,
-            at: SystemTime::now(),
-            beside: state.sidebar.split_neighbor(tab),
-            place: state.sidebar.place_of(tab),
-        };
+        let closed = Closed::closing(&mut state.sidebar, tab).expect("an open tab");
+        let profile = closed.profile;
         // An incognito window's tabs cannot be reopened, nor are they archived.
         if !INCOGNITO.with_borrow(|incognito| incognito.contains_key(&profile)) {
             // Like Arc's, a tab closed goes to the archive too.
@@ -241,7 +234,7 @@ fn remove_tab(tab: NodeId) -> Option<NodeId> {
                     .sidebar
                     .archive_closed(closed.tab.clone(), space, now() as u64);
             }
-            state.keep_closed([closed]);
+            closed::keep(&mut state.closed, [closed]);
         }
         state.sidebar.next_after_close(tab)
     });
@@ -303,13 +296,7 @@ pub(super) fn undo_close() {
     if restore_space() {
         return;
     }
-    let count = STATE.with_borrow(|state| {
-        let last = state.closed.last().map(|closed| closed.at);
-        let together = state.closed.iter().rev();
-        together
-            .take_while(|closed| Some(closed.at) == last)
-            .count()
-    });
+    let count = STATE.with_borrow(|state| closed::last_together(&state.closed));
     for _ in 0..count {
         reopen_tab(0);
     }
@@ -338,13 +325,7 @@ pub(super) fn close_folder_tabs(folder: NodeId) {
         close_keeping(Some(tab), true);
     }
     // Closed at the same time, like the tabs a toast's Undo reopens.
-    STATE.with_borrow_mut(|state| {
-        let mut together = state.closed.iter_mut().rev().take_while(|c| c.at >= since);
-        if let Some(last) = together.next() {
-            let at = last.at;
-            together.for_each(|closed| closed.at = at);
-        }
-    });
+    STATE.with_borrow_mut(|state| closed::join(&mut state.closed, since));
 }
 
 /// Closes every "Today" tab of the displayed Space, which may be reopened.
@@ -413,14 +394,11 @@ pub(super) fn close_rows(
         tell_closed(what, removed.len());
     }
     STATE.with_borrow_mut(|state| {
-        state.keep_closed(removed.into_iter().map(|tab| Closed {
-            id: None,
-            tab,
-            profile,
-            at: now,
-            beside: None,
-            place: None,
-        }))
+        let removed = removed.into_iter();
+        closed::keep(
+            &mut state.closed,
+            removed.map(|tab| Closed::together(tab, profile, now)),
+        );
     });
     send_state();
     let open = |id: NodeId| STATE.with_borrow_mut(|state| state.sidebar.tab_mut(id).is_some());
@@ -536,70 +514,15 @@ pub(super) fn folder_with(tabs: &[NodeId]) {
 /// in its split, beside the tab it showed with while that one is open, like Arc's; else back in
 /// its folder or section at its index; else in the displayed Space.
 pub(super) fn reopen_tab(rank: usize) {
-    let closed = STATE.with_borrow_mut(|state| {
-        let index = state.closed.len().checked_sub(rank + 1)?;
-        Some(state.closed.remove(index))
-    });
-    let Some(closed) = closed else {
+    let Some(closed) = STATE.with_borrow_mut(|state| closed::take(&mut state.closed, rank)) else {
         return;
     };
-    let tab = update_sidebar(|sidebar| {
-        let shown = sidebar.displayed().id;
-        // An incognito window and the others never show each other's tabs.
-        let beside = closed.beside.and_then(|(target, before)| {
-            let space = sidebar.space_of(target)?;
-            sidebar
-                .reaches(shown, space)
-                .then_some((space, target, before))
-        });
-        // Else back where it was, like Arc's, while that folder or section is left.
-        let place = closed.place.and_then(|(parent, index)| {
-            let space = sidebar.space_of(parent)?;
-            sidebar
-                .reaches(shown, space)
-                .then_some((space, parent, index))
-        });
-        let space = beside
-            .map(|(space, ..)| space)
-            .or(place.map(|(space, ..)| space))
-            .unwrap_or(shown);
-        let tab = match place {
-            Some((_, parent, index)) => {
-                sidebar.add_tab_at(parent, index, &closed.tab.url, &closed.tab.title)
-            }
-            None => sidebar.open_tab(space, &closed.tab.url),
-        }
-        .expect("a known Space or folder");
-        if let Some((_, target, before)) = beside {
-            // A split already full takes it as a row of its own.
-            let _ = sidebar.split_beside(tab, target, before);
-        }
-        // Another profile has not cached its icon: its page sends it as it loads.
-        let same_profile = sidebar.profile_of_space(space) == Some(closed.profile);
-        let reopened = sidebar.tab_mut(tab).expect("just opened");
-        reopened.title = closed.tab.title;
-        // A pinned tab goes back to the url it saved, not the one it was on.
-        if reopened.saved_url.is_some() && closed.tab.saved_url.is_some() {
-            reopened.saved_url = closed.tab.saved_url;
-        }
-        if same_profile {
-            reopened.favicon = closed.tab.favicon;
-        }
-        tab
-    });
-    // Its page, with its history, if it is kept still.
-    if let Some(closed) = closed.id {
-        reopen_page(closed, tab);
+    let was = closed.id;
+    let tab = update_sidebar(|sidebar| closed.reopen(sidebar));
+    if let Some(was) = was {
+        // Its page, with its history, if it is kept still.
+        reopen_page(was, tab);
+        STATE.with_borrow_mut(|state| closed::reopened(&mut state.closed, was, tab));
     }
-    // The tabs closed beside it go back beside it again.
-    STATE.with_borrow_mut(|state| {
-        for other in &mut state.closed {
-            if let Some((target, _)) = &mut other.beside
-                && closed.id == Some(*target)
-            {
-                *target = tab;
-            }
-        }
-    });
     select_tab(tab);
 }

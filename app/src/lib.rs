@@ -5,6 +5,7 @@
 
 #[path = "chrome/boosts.rs"]
 mod boosts;
+mod closed;
 // The commands of the whole interface, of which this engine runs a few so far.
 #[allow(dead_code)]
 mod command;
