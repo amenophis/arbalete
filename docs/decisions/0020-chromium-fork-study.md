@@ -599,8 +599,10 @@ window's `TabStripModel`, with no new patch:
   model until it commits an address past a blank one, then joins the displayed Space as a tab opened from
   the shown one; a tab an extension activates or closes is selected or closed in the model. When the active
   tab closes, the sidebar picks the next one, in the same Space, not Chrome's neighbor in the strip; and a
-  window closing all its tabs reports none of them, so that they stay in the model. Chrome's own list of pinned
-  tabs to open at launch is cleared as the window closes: the app restores its own.
+  window closing all its tabs reports none of them, so that they stay in the model. Chrome opens no pinned tab
+  of its own at launch (`18-startup_tab_provider-cc.patch`): the app restores its own. Clearing Chrome's
+  list as the window closed, as first done, was not enough: Chrome writes it again as the system ends the
+  app, and the favorites and pinned tabs then came back as Today tabs.
 - **A blank tab when the Space shows none.** Chrome keeps a tab active in a window and closes the window
   with its last tab: a Space with no selection shows a blank tab outside the model, closed once another
   shows.
