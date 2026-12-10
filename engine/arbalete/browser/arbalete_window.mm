@@ -39,6 +39,7 @@
 #include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/extensions/extension_view_host.h"
 #include "chrome/browser/extensions/extension_view_host_factory.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/file_select_helper.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/resource_coordinator/lifecycle_unit_state.mojom.h"
@@ -67,12 +68,14 @@
 #include "components/download/public/common/download_item.h"
 #include "components/favicon/content/content_favicon_driver.h"
 #include "components/favicon/core/favicon_driver_observer.h"
+#include "components/performance_manager/public/user_tuning/prefs.h"
 #include "components/permissions/permission_prompt.h"
 #include "components/permissions/permission_request.h"
 #include "components/permissions/permission_request_manager.h"
 #include "components/permissions/request_type.h"
 #include "components/permissions/resolvers/permission_prompt_options.h"
 #include "components/prefs/pref_service.h"
+#include "components/prefs/scoped_user_pref_update.h"
 #include "components/sessions/core/serialized_navigation_entry.h"
 #include "components/sessions/core/serialized_user_agent_override.h"
 #include "components/signin/public/base/signin_pref_names.h"
@@ -1790,6 +1793,29 @@ bool InPageFullScreen(int32_t window) {
   return open && fullscreen_utils::IsInContentFullscreen(open->browser());
 }
 
+namespace tuning = performance_manager::user_tuning::prefs;
+
+void ApplySettings(bool warn, bool suspend) {
+  PrefService* state = g_browser_process->local_state();
+  state->SetBoolean(prefs::kConfirmToQuitEnabled, warn);
+  state->SetInteger(tuning::kMemorySaverModeState,
+                    static_cast<int>(suspend ? tuning::MemorySaverModeState::kEnabled
+                                             : tuning::MemorySaverModeState::kDisabled));
+}
+
+void KeepAwake(int32_t window, const char* site, bool on) {
+  Window* open = Find(window);
+  if (!open) {
+    return;
+  }
+  PrefService* profile = open->browser()->GetProfile()->GetPrefs();
+  if (on) {
+    tuning::AddSiteToTabDiscardExceptionsList(profile, site);
+  } else {
+    ScopedDictPrefUpdate(profile, tuning::kTabDiscardingExceptionsWithTime)->Remove(site);
+  }
+}
+
 bool HasExtension(int32_t window, const char* id) {
   Window* open = Find(window);
   return open && extensions::ExtensionRegistry::Get(open->browser()->GetProfile())
@@ -1991,7 +2017,8 @@ constexpr ArbaleteEngine kEngine = {
     &AnswerPermission, &ShowPanes, &OpenLittle, &OpenPeek, &ClosePeek,
     &PeekPage, &SendDevTools, &MutePage, &ImportHistory, &HasExtension, &InstallExtension,
     &ImportCookies, &ImportPasswords, &OpenWindow,
-    &ToggleDevTools, &ShowSidebar, &InPageFullScreen};
+    &ToggleDevTools, &ShowSidebar, &InPageFullScreen, &ApplySettings,
+    &KeepAwake};
 
 // Whether the app started, with the first window it drives.
 bool& Started() {

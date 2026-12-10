@@ -161,6 +161,7 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
         // ⌥⌘N asks the app, which knows the search engine, for the Command Bar opening a Little
         // Arbalete window.
         chromeNewLittle = { chromeWindows.values.first?.model.run("new-little") }
+        if settingsModel == nil { settingsModel = SettingsModel(app: model) }
         MenuItems.shared.take()
         model.run("ready")
     }
@@ -180,6 +181,8 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
 
     /// Chrome's item that saves a page.
     private var save: NSMenuItem?
+    /// What Chrome's item opening its settings does.
+    private var settings: Selector?
 
     func take() {
         let items = (NSApp.mainMenu?.items ?? []).flatMap { $0.submenu?.items ?? [] }
@@ -196,6 +199,13 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
         }
         for item in items {
             switch item.action {
+            case let action? where item.keyEquivalent == "," && item.target !== self:
+                settings = action
+                item.action = #selector(showSettings)
+            // The settings have it.
+            case Selector(("toggleConfirmToQuit:")):
+                item.isHidden = true
+                continue
             case Self.undo: item.action = #selector(undoTypingOrEdit)
             case Self.redo: item.action = #selector(redoTypingOrEdit)
             default: continue
@@ -215,6 +225,19 @@ public func chromeSidebar(_ window: Int32, _ view: UnsafeMutableRawPointer, _ se
             open.model.run("toggle-sidebar")
         } else if let save, let action = save.action {
             NSApp.sendAction(action, to: save.target, from: save)
+        }
+    }
+    /// The app's settings, or Chrome's while the app has no window.
+    @objc func showSettings(_ sender: Any?) {
+        // The frontmost window with a sidebar.
+        let windows = chromeWindows.values
+        let front = NSApp.orderedWindows.lazy.compactMap { window in
+            windows.first { $0.model.host === window }
+        }.first
+        if let open = front ?? windows.first {
+            open.model.run("show-settings")
+        } else if let settings {
+            NSApp.sendAction(settings, to: nil, from: sender)
         }
     }
     @objc func undoTypingOrEdit(_ sender: Any?) { run("undo", typing: Self.undo, sender) }
@@ -465,5 +488,32 @@ public func chromeSize(
 
 @_cdecl("arbalete_ui_chrome_sidebar_closed")
 public func chromeSidebarClosed(_ window: Int32) {
-    MainActor.assumeIsolated { chromeWindows.removeValue(forKey: window)?.close() }
+    MainActor.assumeIsolated {
+        let closed = chromeWindows.removeValue(forKey: window)
+        closed?.close()
+        guard let settingsModel, settingsModel.app === closed?.model else { return }
+        if let next = chromeWindows.values.first {
+            settingsModel.app = next.model
+        } else {
+            settingsModel.show(false)
+        }
+    }
+}
+
+/// Opens the settings window, which runs its commands from the window `window`, on the pane titled
+/// `pane` if any.
+@_cdecl("arbalete_ui_chrome_settings")
+public func chromeSettings(_ window: Int32, _ pane: UnsafePointer<CChar>?) {
+    MainActor.assumeIsolated {
+        guard let open = chromeWindows[window] else { return }
+        settingsModel?.app = open.model
+        showSettings(true, pane)
+    }
+}
+
+/// Gives the settings window its settings, as JSON (SettingsDetail).
+@_cdecl("arbalete_ui_chrome_settings_detail")
+public func chromeSettingsDetail(_ detail: UnsafePointer<CChar>) {
+    let detail = Data(String(cString: detail).utf8)
+    MainActor.assumeIsolated { settingsModel?.handle("arbalete:settings", detail) }
 }

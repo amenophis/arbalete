@@ -216,7 +216,8 @@ pub fn window_closed(window: Window) {
     shown_again();
 }
 
-fn is_shown(page: Page) -> bool {
+/// Whether a window shows a page.
+pub fn is_shown(page: Page) -> bool {
     SHOWN.with_borrow(|shown| shown.values().any(|pages| pages.contains(&page)))
 }
 

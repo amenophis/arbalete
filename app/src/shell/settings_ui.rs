@@ -64,33 +64,7 @@ pub(super) fn settings_focused() -> bool {
 /// Sends the settings window the app's settings, the search engines and each profile's.
 pub(super) fn send_settings() {
     let settings = app_settings();
-    let engines: Vec<_> = SearchEngine::ALL
-        .iter()
-        .map(|engine| json!({ "id": engine, "name": engine.name() }))
-        .collect();
-    let profiles: Vec<_> = STATE.with_borrow(|state| {
-        let profiles = state.sidebar.profiles().iter();
-        profiles
-            .map(|p| json!({ "id": p.id, "name": p.name, "color": p.color, "searchEngine": p.search_engine, "searchSuggestions": p.search_suggestions, "archiveAfter": p.archive_after, "downloadLocation": p.download_location }))
-            .collect()
-    });
-    let delays: Vec<_> = ArchiveAfter::ALL
-        .iter()
-        .map(|after| json!({ "id": after, "name": after.name() }))
-        .collect();
-    // URL Routing's destinations: every Space, named with its profile.
-    let (spaces, routing) = STATE.with_borrow(|state| {
-        let sidebar = &state.sidebar;
-        let spaces: Vec<_> = sidebar
-            .spaces()
-            .iter()
-            .map(|space| {
-                let profile = sidebar.profiles().iter().find(|p| p.id == space.profile);
-                json!({ "id": space.id, "title": space.title, "emoji": space.emoji, "profile": profile.map(|p| &p.name) })
-            })
-            .collect();
-        (spaces, json!(sidebar.url_routing()))
-    });
+    let mut detail = STATE.with_borrow(|state| settings.detail(&state.sidebar));
     // Like Arc's, the setting says when another app has ⌥⌘N.
     let taken = settings.little_hotkey && !LITTLE_HOTKEY.get();
     #[cfg(target_os = "macos")]
@@ -99,7 +73,9 @@ pub(super) fn send_settings() {
         .keys()
         .map(|id| (id.clone(), settings::default_priority(id)))
         .collect();
-    let detail = json!({ "settings": settings, "littleHotkeyTaken": taken, "shortcutDefaults": defaults, "shortcutPriorities": priorities, "engines": engines, "delays": delays, "profiles": profiles, "spaces": spaces, "urlRouting": routing });
+    detail["littleHotkeyTaken"] = json!(taken);
+    detail["shortcutDefaults"] = json!(defaults);
+    detail["shortcutPriorities"] = json!(priorities);
     send_surface("settings", "arbalete:settings", &detail.to_string());
 }
 
@@ -149,17 +125,7 @@ pub(super) fn apply_little_hotkey() {
 
 /// Turns an app setting on or off and saves it.
 pub(super) fn set_setting(setting: Setting, on: bool) {
-    let mut settings = app_settings();
-    match setting {
-        Setting::WarnBeforeQuit => settings.warn_before_quit = on,
-        Setting::LittleHotkey => settings.little_hotkey = on,
-        Setting::RestoreSession => settings.restore_session = on,
-        Setting::SuspendTabs => settings.suspend_tabs = on,
-        Setting::PictureInPicture => settings.picture_in_picture = on,
-        Setting::NinthSidebarItem => settings.ninth_sidebar_item = on,
-        Setting::CountFavorites => settings.count_favorites = on,
-    }
-    SETTINGS.set(settings);
+    SETTINGS.with_borrow_mut(|settings| settings.set(setting, on));
     save_settings();
     if setting == Setting::LittleHotkey {
         apply_little_hotkey();
@@ -176,13 +142,7 @@ pub(super) fn set_setting(setting: Setting, on: bool) {
 
 /// Keeps a site's pages from being suspended, waking those frozen, or lets them be suspended again.
 pub(super) fn keep_awake(site: String, on: bool) {
-    SETTINGS.with_borrow_mut(|settings| {
-        settings.awake_sites.retain(|awake| *awake != site);
-        if on {
-            settings.awake_sites.push(site.clone());
-            settings.awake_sites.sort();
-        }
-    });
+    SETTINGS.with_borrow_mut(|settings| settings.keep_awake(site.clone(), on));
     save_settings();
     send_settings();
     if on {
