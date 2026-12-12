@@ -14,17 +14,11 @@ thread_local! {
     static HOTKEY_TAKEN: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Gives Chrome the settings it applies itself as `window` opens, with the sites kept awake, and
-/// registers ⌥⌘N as the app's first one does.
-pub fn window_opened(window: Window, first: bool) {
-    apply();
-    // Once the engine knows the window.
-    engine::post(move || {
-        for site in settings().awake_sites {
-            engine::keep_awake(window, &site, true);
-        }
-    });
+/// Gives Chrome the settings it applies itself as the app's first window opens, with each
+/// profile's, and registers ⌥⌘N.
+pub fn window_opened(first: bool) {
     if first {
+        apply();
         apply_little_hotkey();
     }
 }
@@ -64,7 +58,7 @@ pub fn command(window: Window, command: Command) {
             apply_little_hotkey();
         }
         Command::KeepAwake(site, on) => {
-            engine::keep_awake(window, &site, on);
+            crate::profiles::keep_awake(&site, on);
             change_settings(|settings| settings.keep_awake(site, on));
         }
         Command::SetSiteSearches(sites) => {
@@ -86,7 +80,7 @@ pub fn command(window: Window, command: Command) {
         Command::SetUrlRouting(routing) => {
             change_sidebar(|sidebar| sidebar.set_url_routing(routing));
         }
-        // Every profile's pages are the one Chrome profile's.
+        // In the displayed Space's profile.
         Command::ProfilePage(_, url) => {
             if url.starts_with("chrome://") {
                 ui::hide_settings();

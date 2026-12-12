@@ -828,17 +828,14 @@ private struct ProfilesSettings: View {
         if let detail = settings.detail {
             let profile = detail.profiles.first { $0.id == picked.wrappedValue } ?? detail.profiles.first
             SettingsPage {
-                // On //chrome, one Chrome profile holds every profile's data for now.
-                if !onChromeEngine {
-                    Text("Profiles help keep your data separate across Spaces — like history, logins, cookies, and extensions. You can use any Profile across one or more Spaces.")
-                        .font(.system(size: 13))
-                        .lineSpacing(3)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.bottom, 12)
-                }
+                Text("Profiles help keep your data separate across Spaces — like history, logins, cookies, and extensions. You can use any Profile across one or more Spaces.")
+                    .font(.system(size: 13))
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 12)
                 HStack(alignment: .top, spacing: 10) {
                     ProfileList(
-                        detail: detail, editable: !onChromeEngine, picked: profile?.id,
+                        detail: detail, picked: profile?.id,
                         pick: { picked.wrappedValue = $0 },
                         create: { settings.app.newProfile(for: nil, names: detail.profiles.map(\.name)) },
                         rename: rename, delete: delete)
@@ -873,8 +870,6 @@ private struct ProfilesSettings: View {
 /// and under them the buttons creating one, deleting the picked one and renaming it.
 private struct ProfileList: View {
     let detail: SettingsDetail
-    /// Profiles can be created and deleted.
-    let editable: Bool
     let picked: Int?
     let pick: (Int) -> Void
     let create: () -> Void
@@ -914,15 +909,13 @@ private struct ProfileList: View {
             }
             Rectangle().fill(settingsLine).frame(height: 1)
             HStack(spacing: 0) {
-                if editable {
-                    footerButton("plus", help: "Create a new Profile", action: create)
-                    Rectangle().fill(settingsLine).frame(width: 1, height: 16)
-                    footerButton("minus", help: undeletable ?? "Delete this Profile") {
-                        profile.map(delete)
-                    }
-                    .disabled(undeletable != nil)
-                    Rectangle().fill(settingsLine).frame(width: 1, height: 16)
+                footerButton("plus", help: "Create a new Profile", action: create)
+                Rectangle().fill(settingsLine).frame(width: 1, height: 16)
+                footerButton("minus", help: undeletable ?? "Delete this Profile") {
+                    profile.map(delete)
                 }
+                .disabled(undeletable != nil)
+                Rectangle().fill(settingsLine).frame(width: 1, height: 16)
                 footerButton("rectangle.and.pencil.and.ellipsis", help: "Rename your Profile") {
                     profile.map(rename)
                 }
@@ -1017,12 +1010,10 @@ private struct ProfileDetail: View {
                     .labelsHidden()
                     .fixedSize()
                 }
-                if !onChromeEngine {
-                    SettingsLine()
-                    SettingsRow(label: "Download location", height: 43) {
-                        DownloadLocationPicker(location: profile.downloadLocation) { location in
-                            settings.app.run("set-download-location", profile.id, jsonObject(location))
-                        }
+                SettingsLine()
+                SettingsRow(label: "Download location", height: 43) {
+                    DownloadLocationPicker(location: profile.downloadLocation) { location in
+                        settings.app.run("set-download-location", profile.id, jsonObject(location))
                     }
                 }
             }

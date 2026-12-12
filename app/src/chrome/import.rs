@@ -219,8 +219,8 @@ fn apply(window: Window, read: Read) {
     for window in crate::tabs::windows() {
         ui::place(window, "import", None);
     }
-    // The window closed meanwhile: another takes the import, as one Chrome profile holds all,
-    // without the extensions' step, as its assistant never opened.
+    // The window closed meanwhile: another takes the import, without the extensions' step, as its
+    // assistant never opened.
     let windows = crate::tabs::windows();
     let still_open = windows.contains(&window);
     let Some(window) = still_open.then_some(window).or(windows.first().copied()) else {
@@ -276,32 +276,40 @@ fn apply(window: Window, read: Read) {
             eprintln!("cannot import Arc's Easel: {error:?}");
         }
     }
-    // The cookies and passwords go to Chrome's profile, which holds every profile's: in one
-    // call each, the first browser's winning when two have the same.
-    let (mut all_cookies, mut all_passwords, mut errors) = (Vec::new(), Vec::new(), Vec::new());
+    // The cookies and passwords go to the profile each browser profile was imported into: in one
+    // call each for each profile, the first browser's winning when two have the same.
+    let mut secrets: HashMap<ProfileId, (Vec<_>, Vec<_>)> = HashMap::new();
+    let mut errors = Vec::new();
     for (choice, profile) in &imported.targets {
         let key = (choice.browser, choice.profile);
         if let Some(list) = boosts.remove(&key) {
             crate::boosts::import(*profile, list);
         }
+        let into = secrets.entry(*profile).or_default();
         match cookies.remove(&key) {
-            Some(Ok(list)) => all_cookies.extend(list),
+            Some(Ok(list)) => into.0.extend(list),
             Some(Err(error)) => errors.push(error),
             None => {}
         }
         match passwords.remove(&key) {
-            Some(Ok(list)) => all_passwords.extend(list),
+            Some(Ok(list)) => into.1.extend(list),
             Some(Err(error)) => errors.push(error),
             None => {}
         }
     }
-    if !all_cookies.is_empty() {
-        engine::import_cookies(window, &all_cookies);
+    let (mut all_cookies, mut all_passwords) = (0, 0);
+    for (profile, (cookies, passwords)) in secrets {
+        let name = chrome_name(profile);
+        if !cookies.is_empty() {
+            engine::import_cookies(&name, &cookies);
+        }
+        if !passwords.is_empty() {
+            engine::import_passwords(&name, &passwords);
+        }
+        all_cookies += cookies.len();
+        all_passwords += passwords.len();
     }
-    if !all_passwords.is_empty() {
-        engine::import_passwords(window, &all_passwords);
-    }
-    let offered = offered_extensions(window, &imported.targets, &found);
+    let offered = offered_extensions(&imported.targets, &found);
     let for_welcome = FOR_WELCOME.take();
     if for_welcome {
         // The welcome flow tells it all in its own steps, the extensions among them.
@@ -310,32 +318,38 @@ fn apply(window: Window, read: Read) {
             .iter()
             .map(|(_, entries)| entries.len())
             .sum();
-        let secrets = (all_cookies.len(), all_passwords.len());
+        let secrets = (all_cookies, all_passwords);
         crate::welcome::imported(&spaces, pages, &offered, secrets, &errors);
     } else {
-        tell(window, all_cookies.len(), all_passwords.len(), &errors);
+        tell(window, all_cookies, all_passwords, &errors);
     }
     // The assistant goes on with the extensions found, to add or not.
     if still_open && !for_welcome && !offered.is_empty() && place(window) {
         let detail = json!({ "extensions": offered });
         ui::send_surface(window, "import", "arbalete:extensions", &detail.to_string());
     }
-    // One Chrome profile holds the history of every profile of the sidebar on this engine. A
-    // large one takes long to list: on a thread of its own, as the engine parses it.
-    let histories = imported.histories;
+    // Each into its profile's. A large one takes long to list: on a thread of its own, as the
+    // engine parses it.
+    let histories: Vec<_> = (imported.histories.into_iter())
+        .map(|(profile, entries)| (chrome_name(profile), entries))
+        .collect();
     std::thread::spawn(move || {
-        for (_, entries) in histories {
+        for (name, entries) in histories {
             let json = engine::history_json(&entries);
-            engine::post(move || engine::import_history(window, &json));
+            engine::post(move || engine::import_history(&name, &json));
         }
     });
 }
 
+/// The profile's folder in Chrome's data folder.
+fn chrome_name(profile: ProfileId) -> String {
+    crate::tabs::with_sidebar(|sidebar| crate::profiles::chrome_name(sidebar, profile))
+}
+
 /// The extensions to offer once an import is done: those found in each browser profile imported,
-/// once each, but not yet in Chrome's profile, which holds every profile of the sidebar's, with
-/// the icon in the other browser's folder.
+/// once for each profile, but not yet in the profile it was imported into, with the icon in the
+/// other browser's folder.
 fn offered_extensions(
-    window: Window,
     targets: &[(Choice, ProfileId)],
     found: &import::Found,
 ) -> Vec<serde_json::Value> {
@@ -344,7 +358,9 @@ fn offered_extensions(
     for (choice, profile) in targets {
         let list = found.get(&(choice.browser, choice.profile)).into_iter();
         for extension in list.flatten() {
-            if !engine::has_extension(window, &extension.id) && seen.insert(&extension.id) {
+            if !engine::has_extension(&chrome_name(*profile), &extension.id)
+                && seen.insert((profile, &extension.id))
+            {
                 offered.push(json!({
                     "profile": profile,
                     "id": extension.id,
