@@ -395,15 +395,16 @@ class Body : public views::View {
   const raw_ptr<Frame> frame_;
 };
 
-// The window as macOS sees it: Chrome's menu and keys run in its browser.
+// The window as macOS sees it: Chrome's menu and keys run in the browser of the profile shown.
 class FrameNativeWidget : public views::NativeWidgetMac {
  public:
-  FrameNativeWidget(BrowserWindowInterface* browser, views::Widget* widget)
-      : NativeWidgetMac(widget), browser_(browser) {}
+  FrameNativeWidget(Frame* frame, views::Widget* widget)
+      : NativeWidgetMac(widget), frame_(frame) {}
 
  private:
+  BrowserWindowInterface* browser() const { return frame_ ? frame_->shown() : nullptr; }
   void OnWidgetDestroyed(views::Widget* widget) override {
-    browser_ = nullptr;
+    frame_ = nullptr;
     NativeWidgetMac::OnWidgetDestroyed(widget);
   }
   void PopulateCreateWindowParams(
@@ -429,30 +430,30 @@ class FrameNativeWidget : public views::NativeWidgetMac {
   // From the page, Chrome's menu or the window's green button, which the page's own full screen
   // then ends with.
   void OnWindowFullscreenTransitionStart() override {
-    auto* access = browser_ ? ExclusiveAccessManager::From(browser_) : nullptr;
+    auto* access = browser() ? ExclusiveAccessManager::From(browser()) : nullptr;
     if (access) {
       access->fullscreen_controller()->WindowFullscreenStateChanging();
     }
     LayOut();
   }
   void OnWindowFullscreenTransitionComplete() override {
-    auto* access = browser_ ? ExclusiveAccessManager::From(browser_) : nullptr;
+    auto* access = browser() ? ExclusiveAccessManager::From(browser()) : nullptr;
     if (access) {
       access->fullscreen_controller()->WindowFullscreenStateChanged();
     }
     LayOut();
   }
   void LayOut() {
-    if (Frame* frame = Frame::From(browser_)) {
-      frame->LayOut();
+    if (frame_) {
+      frame_->LayOut();
     }
   }
   void ValidateUserInterfaceItem(
       int32_t command,
       remote_cocoa::mojom::ValidateUserInterfaceItemResult* result) override {
-    result->enable = browser_ && chrome::IsCommandEnabled(browser_, command) &&
+    result->enable = browser() && chrome::IsCommandEnabled(browser(), command) &&
                      !AppController.sharedController.keyWindowIsModal;
-    if (browser_ && command == IDC_FULLSCREEN) {
+    if (browser() && command == IDC_FULLSCREEN) {
       result->new_title = l10n_util::GetStringUTF16(
           GetWidget()->IsFullscreen() ? IDS_EXIT_FULLSCREEN_MAC : IDS_ENTER_FULLSCREEN_MAC);
     }
@@ -460,14 +461,14 @@ class FrameNativeWidget : public views::NativeWidgetMac {
   bool WillExecuteCommand(int32_t command,
                           ui::mojom::WindowOpenDisposition,
                           bool is_before_first_responder) override {
-    if (!browser_) {
+    if (!browser()) {
       return false;
     }
     // The page gets the key first, but for those Chrome reserves.
     input::NativeWebKeyboardEvent event(blink::WebInputEvent::Type::kKeyDown, 0,
                                         base::TimeTicks());
     return !is_before_first_responder ||
-           chrome::BrowserCommandController::From(browser_)->IsReservedCommandOrKey(
+           chrome::BrowserCommandController::From(browser())->IsReservedCommandOrKey(
                command, event);
   }
   bool ExecuteCommand(int32_t command,
@@ -476,11 +477,16 @@ class FrameNativeWidget : public views::NativeWidgetMac {
     if (!WillExecuteCommand(command, disposition, is_before_first_responder)) {
       return false;
     }
-    chrome::ExecuteCommandWithDisposition(browser_, command, disposition);
+    // Every profile's browser, rather than the one shown.
+    if (command == IDC_CLOSE_WINDOW) {
+      GetWidget()->Close();
+      return true;
+    }
+    chrome::ExecuteCommandWithDisposition(browser(), command, disposition);
     return true;
   }
 
-  raw_ptr<BrowserWindowInterface> browser_;
+  raw_ptr<Frame> frame_;
 };
 
 // The address bar Chromium expects of every window: this one has none, and its page bubbles hang
@@ -608,7 +614,31 @@ class NoToolbar : public ToolbarButtonProvider {
   ui::ScopedUnownedUserData<ToolbarButtonProvider> data_;
 };
 
-// The browser's window, as Chromium drives it.
+// Keeps the browser in its window, and leaves it last: the window goes with its last browser.
+class FrameMember {
+ public:
+  explicit FrameMember(BrowserWindowInterface* browser)
+      : browser_(browser),
+        frame_(Frame::Joining() ? Frame::Joining() : new Frame(browser)) {
+    frame_->Add(browser);
+  }
+  ~FrameMember() {
+    frame_->Remove(browser_);
+    if (frame_->browsers().empty()) {
+      delete frame_.ExtractAsDangling();
+    }
+  }
+
+  Frame* operator->() const { return frame_; }
+  Frame* get() const { return frame_; }
+
+ private:
+  const raw_ptr<BrowserWindowInterface> browser_;
+  raw_ptr<Frame> frame_;
+};
+
+// The browser's window, as Chromium drives it: the window of its profile's Spaces, shared with the
+// window's other browsers.
 class FrameWindow : public BrowserWindow,
                     public ui::AcceleratorProvider,
                     public ui::AcceleratorTarget {
@@ -616,8 +646,8 @@ class FrameWindow : public BrowserWindow,
   explicit FrameWindow(BrowserWindowInterface* browser)
       : browser_(browser),
         frame_(browser),
-        location_bar_(browser, frame_.corner()),
-        toolbar_(browser, frame_.corner()),
+        location_bar_(browser, frame_->corner()),
+        toolbar_(browser, frame_->corner()),
         bubbles_(browser, &toolbar_),
         // Without Chrome's containers: the room docks the tools (UpdateDevTools).
         tools_(browser, {}) {
@@ -625,7 +655,7 @@ class FrameWindow : public BrowserWindow,
     for (const AcceleratorMapping& key : GetAcceleratorList()) {
       ui::Accelerator accelerator(key.keycode, key.modifiers);
       commands_[accelerator] = key.command_id;
-      frame_.widget()->GetFocusManager()->RegisterAccelerator(
+      widget()->GetFocusManager()->RegisterAccelerator(
           accelerator, ui::AcceleratorManager::kNormalPriority, this);
     }
   }
@@ -636,14 +666,14 @@ class FrameWindow : public BrowserWindow,
         owned->CloseNow();
       }
     });
-    frame_.widget()->GetFocusManager()->UnregisterAccelerators(this);
+    widget()->GetFocusManager()->UnregisterAccelerators(this);
     side_panel_.reset();
     browser_->GetFeatures().TearDownPreBrowserWindowDestruction();
   }
 
   void Complete() {
     side_panel_ = std::make_unique<NoSidePanel>(browser_);
-    BrowserElements::From(browser_)->AsA<BrowserElementsViewsImpl>()->Init(frame_.room());
+    BrowserElements::From(browser_)->AsA<BrowserElementsViewsImpl>()->Init(room());
     // Chrome's own split, of two pages: the app's, of up to four, takes its place.
     chrome::BrowserCommandController::From(browser_)->UpdateCommandEnabled(IDC_NEW_SPLIT_TAB,
                                                                            false);
@@ -660,7 +690,8 @@ class FrameWindow : public BrowserWindow,
     return command != commands_.end() &&
            chrome::ExecuteCommand(browser_, command->second, accelerator.time_stamp());
   }
-  bool CanHandleAccelerators() const override { return true; }
+  // Only the profile shown takes the window's keys.
+  bool CanHandleAccelerators() const override { return frame_->shown() == browser_; }
 
   // ui::AcceleratorProvider:
   bool GetAcceleratorForCommandId(int command, ui::Accelerator* accelerator) const override {
@@ -679,7 +710,7 @@ class FrameWindow : public BrowserWindow,
   }
   bool IsVisibleOnScreen() const override { return IsVisible(); }
   std::vector<StatusBubble*> GetStatusBubbles() override {
-    return frame_.room()->GetStatusBubbles();
+    return room()->GetStatusBubbles();
   }
   ui::NativeTheme* GetNativeTheme() override {
     return ui::NativeTheme::GetInstanceForNativeUi();
@@ -699,22 +730,22 @@ class FrameWindow : public BrowserWindow,
       old_contents->StoreFocus();
     }
     if (reason & TabStripModelObserver::CHANGE_REASON_REPLACED) {
-      frame_.room()->Replace(old_contents, new_contents);
+      room()->Replace(old_contents, new_contents);
     }
-    frame_.room()->ShowActive(new_contents);
-    if (!browser_->GetTabStripModel()->closing_all()) {
-      frame_.RestoreFocus();
+    room()->ShowActive(new_contents);
+    if (!browser_->GetTabStripModel()->closing_all() && frame_->shown() == browser_) {
+      frame_->RestoreFocus();
     }
     UpdateTitleBar();
     TranslateController::From(browser_)->CloseBubble();
   }
   void OnTabDetached(content::WebContents* contents, bool was_active) override {
-    frame_.room()->Forget(contents);
+    room()->Forget(contents);
     if (was_active) {
-      frame_.room()->ForgetInfoBars();
+      room()->ForgetInfoBars();
     }
   }
-  gfx::Size GetContentsSize() const override { return frame_.room()->size(); }
+  gfx::Size GetContentsSize() const override { return room()->size(); }
   autofill::AutofillBubbleHandler* GetAutofillBubbleHandler() override { return &bubbles_; }
   LocationBar* GetLocationBar() const override {
     return const_cast<NoLocationBar*>(&location_bar_);
@@ -738,7 +769,7 @@ class FrameWindow : public BrowserWindow,
       return ShowTranslateBubbleResult::kBrowserWindowMinimized;
     }
     TranslateController::From(browser_)->ShowTranslateBubble(
-        contents, views::BubbleAnchor(frame_.corner()), std::nullopt, step,
+        contents, views::BubbleAnchor(frame_->corner()), std::nullopt, step,
         source_language, target_language, error, is_user_gesture);
     return ShowTranslateBubbleResult::kSuccess;
   }
@@ -756,12 +787,12 @@ class FrameWindow : public BrowserWindow,
     return std::make_unique<FindBarHost>(FindBarOwner::From(browser_));
   }
   web_modal::WebContentsModalDialogHost* GetWebContentsModalDialogHost() override {
-    return frame_.room()->ActivePane();
+    return room()->ActivePane();
   }
   web_modal::WebContentsModalDialogHost* GetWebContentsModalDialogHostFor(
       content::WebContents* contents) override {
-    Pane* pane = frame_.room()->PaneOf(contents);
-    return pane ? pane : frame_.room()->ActivePane();
+    Pane* pane = room()->PaneOf(contents);
+    return pane ? pane : room()->ActivePane();
   }
   void ShowEmojiPanel() override { widget()->ShowEmojiPanel(); }
   std::unique_ptr<content::EyeDropper> OpenEyeDropper(
@@ -840,10 +871,12 @@ class FrameWindow : public BrowserWindow,
       Activate();
       return;
     }
-    BrowserActiveStateManager::From(browser_)->DidBecomeActive();
+    if (frame_->shown() == browser_) {
+      BrowserActiveStateManager::From(browser_)->DidBecomeActive();
+    }
     widget()->Show();
-    if (content::WebContents* contents =
-            browser_->GetTabStripModel()->GetActiveWebContents()) {
+    content::WebContents* contents = browser_->GetTabStripModel()->GetActiveWebContents();
+    if (contents && frame_->shown() == browser_) {
       contents->Focus();
     }
   }
@@ -854,10 +887,14 @@ class FrameWindow : public BrowserWindow,
     ExclusiveAccessManager::From(browser_)->context()->ExitFullscreen();
     widget()->SetBounds(bounds);
   }
-  void Close() override { widget()->Close(); }
+  // The browser leaves the window, which goes with the last one: with its last tab, or as its
+  // profile is deleted. Close Window closes the window itself (FrameNativeWidget).
+  void Close() override { frame_->Close({browser_}); }
   // At once for Chromium, which macOS tells later.
   void Activate() override {
-    BrowserActiveStateManager::From(browser_)->DidBecomeActive();
+    if (frame_->shown() == browser_) {
+      BrowserActiveStateManager::From(browser_)->DidBecomeActive();
+    }
     widget()->Activate();
   }
   void Deactivate() override { widget()->Deactivate(); }
@@ -882,10 +919,11 @@ class FrameWindow : public BrowserWindow,
   void DeleteBrowserWindow() final { delete this; }
 
  private:
-  views::Widget* widget() const { return frame_.widget(); }
+  views::Widget* widget() const { return frame_->widget(); }
+  Room* room() const { return frame_->RoomOf(browser_); }
 
   const raw_ptr<BrowserWindowInterface> browser_;
-  Frame frame_;
+  FrameMember frame_;
   NoLocationBar location_bar_;
   NoToolbar toolbar_;
   autofill::AutofillBubbleHandlerImpl bubbles_;
@@ -964,7 +1002,7 @@ class FrameFindBarOwner : public FindBarOwner {
 
   views::Widget* GetOwnerWidget() override { return frame_->widget(); }
   gfx::Rect GetFindBarBoundingBox() override {
-    ContentsWebView* page = frame_->room()->ActivePane()->page();
+    ContentsWebView* page = frame_->RoomOf(browser_)->ActivePane()->page();
     gfx::Rect bounds = page->ConvertRectToWidget(page->GetLocalBounds());
     // Clear of the scroll bar, as in Chrome's window.
     bounds.Inset(gfx::Insets::TLBR(0, 0, 0, gfx::scrollbar_size()));
@@ -988,8 +1026,8 @@ class FrameFindBarOwner : public FindBarOwner {
 
 }  // namespace
 
-Frame::Frame(BrowserWindowInterface* browser) : browser_(browser) {
-  Frames()[browser] = this;
+Frame::Frame(BrowserWindowInterface* browser)
+    : id_(browser->GetSessionID().id()), shown_(browser) {
   SetCanResize(true);
   SetCanMaximize(true);
   SetCanMinimize(true);
@@ -1000,7 +1038,7 @@ Frame::Frame(BrowserWindowInterface* browser) : browser_(browser) {
   params.name = "Arbalete";
   chrome::GetSavedWindowBoundsAndShowState(browser, &params.bounds, &params.show_state);
   params.delegate = this;
-  params.native_widget = new FrameNativeWidget(browser, widget_.get());
+  params.native_widget = new FrameNativeWidget(this, widget_.get());
   widget_->Init(std::move(params));
   widget_->MakeCloseSynchronous(
       base::BindOnce(&Frame::CloseRequested, base::Unretained(this)));
@@ -1017,19 +1055,15 @@ Frame::Frame(BrowserWindowInterface* browser) : browser_(browser) {
   body_ = widget_->SetClientContentsView(std::make_unique<Body>(this));
   // Between a split's pages.
   body_->SetBackground(views::CreateSolidBackground(kColorToolbar));
-  room_ = body_->AddChildView(std::make_unique<Room>(browser));
   corner_ = body_->AddChildView(std::make_unique<views::View>());
   anchor_ = body_->AddChildView(std::make_unique<views::View>());
-  LayOut();
 }
 
 Frame::~Frame() {
-  Frames().erase(browser_);
   active_changed_ = {};
   widget_->RemoveObserver(this);
   [sidebar_ removeFromSuperview];
   body_ = nullptr;
-  room_ = nullptr;
   corner_ = nullptr;
   anchor_ = nullptr;
   widget_.reset();
@@ -1040,9 +1074,78 @@ Frame* Frame::From(const BrowserWindowInterface* browser) {
   return found == Frames().end() ? nullptr : found->second;
 }
 
+Frame*& Frame::Joining() {
+  static Frame* joining = nullptr;
+  return joining;
+}
+
+Room* Frame::RoomOf(const BrowserWindowInterface* browser) const {
+  auto found = rooms_.find(browser);
+  return found == rooms_.end() ? nullptr : found->second.get();
+}
+
 views::View* Frame::AnchorAt(int y) {
   anchor_->SetBounds(kSidebarWidth, y, 1, 1);
   return anchor_;
+}
+
+void Frame::Add(BrowserWindowInterface* browser) {
+  Frames()[browser] = this;
+  browsers_.push_back(browser);
+  // Under the corner and the anchor.
+  Room* room = body_->AddChildViewAt(std::make_unique<Room>(browser), 0);
+  room->SetVisible(browser == shown_);
+  rooms_[browser] = room;
+  if (browser == shown_) {
+    widget_->SetNativeWindowProperty(Profile::kProfileKey, browser->GetProfile());
+  }
+  LayOut();
+}
+
+// Another profile's room shows in its place, without the steps of Show: the browser leaving is
+// being destroyed, and the app shows the profile it wants next.
+void Frame::Remove(BrowserWindowInterface* browser) {
+  Frames().erase(browser);
+  std::erase(browsers_, browser);
+  Room* room = RoomOf(browser);
+  rooms_.erase(browser);
+  body_->RemoveChildViewT(room);
+  if (shown_ == browser) {
+    shown_ = browsers_.empty() ? nullptr : browsers_.front().get();
+    if (shown_) {
+      RoomOf(shown_)->SetVisible(true);
+      widget_->SetNativeWindowProperty(Profile::kProfileKey, shown_->GetProfile());
+      ActiveChanged();
+    }
+  }
+  LayOut();
+}
+
+bool Frame::Show(BrowserWindowInterface* browser) {
+  if (shown_ == browser || !RoomOf(browser)) {
+    return false;
+  }
+  BrowserWindowInterface* old = shown_;
+  shown_ = browser;
+  for (auto& [of, room] : rooms_) {
+    room->SetVisible(of == browser);
+  }
+  // What Chromium reads from the window itself, like its context menus, follows the profile shown.
+  widget_->SetNativeWindowProperty(Profile::kProfileKey, browser->GetProfile());
+  if (old && widget_->ShouldPaintAsActive()) {
+    BrowserActiveStateManager::From(old)->DidBecomeInactive();
+    if (auto* keys = ExtensionKeybindingRegistryViews::From(old)) {
+      keys->OnHostActivationChanged(false);
+    }
+    if (auto* keys = ExtensionKeybindingRegistryViews::From(browser)) {
+      keys->OnHostActivationChanged(true);
+    }
+  }
+  ActiveChanged();
+  widget_->UpdateWindowTitle();
+  LayOut();
+  RestoreFocus();
+  return true;
 }
 
 void Frame::ShowSidebar(bool shown) {
@@ -1058,12 +1161,12 @@ void Frame::LayOut() {
 }
 
 void Frame::Place() {
-  if (!room_ || !corner_) {
+  if (!body_ || !shown_) {
     return;
   }
   gfx::Rect room = body_->GetLocalBounds();
   // A page in full screen, like a video, fills the window.
-  const bool beside = sidebar_shown_ && !fullscreen_utils::IsInContentFullscreen(browser_);
+  const bool beside = sidebar_shown_ && !fullscreen_utils::IsInContentFullscreen(shown_);
   sidebar_.hidden = !beside;
   if (beside) {
     NSView* content = widget_->GetNativeWindow().GetNativeNSWindow().contentView;
@@ -1072,36 +1175,44 @@ void Frame::Place() {
              toView:content.superview];
     room.Inset(gfx::Insets::TLBR(0, std::min(kSidebarWidth, room.width()), 0, 0));
   }
-  room_->SetBoundsRect(room);
-  room_->InvalidateLayout();
+  for (auto& [of, each] : rooms_) {
+    each->SetBoundsRect(room);
+    each->InvalidateLayout();
+  }
   corner_->SetBounds(room.right() - 12, room.y() + 4, 1, 1);
 }
 
 std::u16string Frame::GetWindowTitle() const {
-  auto* titles = WindowMetadataController::From(browser_);
+  auto* titles = shown_ ? WindowMetadataController::From(shown_) : nullptr;
   return titles ? titles->GetWindowTitleForCurrentTab(/*include_app_name=*/true)
                 : std::u16string();
 }
 
 bool Frame::ShouldSaveWindowPlacement() const {
-  return !widget_->IsFullscreen() && chrome::ShouldSaveWindowPlacement(browser_);
+  return shown_ && !widget_->IsFullscreen() && chrome::ShouldSaveWindowPlacement(shown_);
 }
 
 void Frame::SaveWindowPlacement(const gfx::Rect& bounds,
                                 ui::mojom::WindowShowState show_state) {
-  chrome::SaveWindowPlacement(browser_, bounds, show_state);
+  if (shown_) {
+    chrome::SaveWindowPlacement(shown_, bounds, show_state);
+  }
 }
 
 bool Frame::GetSavedWindowPlacement(const views::Widget*,
                                     gfx::Rect* bounds,
                                     ui::mojom::WindowShowState* show_state) const {
-  chrome::GetSavedWindowBoundsAndShowState(browser_, bounds, show_state);
+  if (!shown_) {
+    return false;
+  }
+  chrome::GetSavedWindowBoundsAndShowState(shown_, bounds, show_state);
   return true;
 }
 
 void Frame::RestoreFocus() {
   restores_focus_ = !widget_->IsActive();
-  content::WebContents* contents = browser_->GetTabStripModel()->GetActiveWebContents();
+  content::WebContents* contents =
+      shown_ ? shown_->GetTabStripModel()->GetActiveWebContents() : nullptr;
   if (contents && !restores_focus_) {
     contents->RestoreFocus();
   } else {
@@ -1113,17 +1224,17 @@ void Frame::OnWidgetActivationChanged(views::Widget*, bool active) {
   if (active && restores_focus_) {
     RestoreFocus();
   }
-  if (auto* keys = ExtensionKeybindingRegistryViews::From(browser_)) {
+  if (auto* keys = shown_ ? ExtensionKeybindingRegistryViews::From(shown_) : nullptr) {
     keys->OnHostActivationChanged(active);
   }
 }
 
-// The window is active, or one of its bubbles.
+// The window is active, or one of its bubbles: for Chromium, the browser of the profile shown.
 void Frame::ActiveChanged() {
-  if (browser_->IsDeleteScheduled()) {
+  if (!shown_ || shown_->IsDeleteScheduled()) {
     return;
   }
-  auto* state = BrowserActiveStateManager::From(browser_);
+  auto* state = BrowserActiveStateManager::From(shown_);
   if (widget_->ShouldPaintAsActive()) {
     state->DidBecomeActive();
   } else {
@@ -1137,15 +1248,27 @@ void Frame::CloseRequested(views::Widget::ClosedReason) {
   widget_->MakeCloseSynchronous(
       base::BindOnce(&Frame::CloseRequested, base::Unretained(this)));
   widget_->SaveWindowPlacementIfNeeded();
-  UnloadController* unload = UnloadController::From(browser_);
-  if (!unload->HandleBeforeClose()) {
-    return;
+  Close(browsers_);
+}
+
+// None closes while Chrome warns the user, of downloads under way say: the first to warn stops the
+// others, untouched. A page asking the user to stay keeps only its own browser.
+void Frame::Close(std::vector<raw_ptr<BrowserWindowInterface>> browsers) {
+  for (BrowserWindowInterface* browser : browsers) {
+    if (!UnloadController::From(browser)->HandleBeforeClose()) {
+      return;
+    }
   }
   // At once for the user, while the pages end.
-  if (!browser_->GetTabStripModel()->empty()) {
+  const bool tabs = std::ranges::any_of(browsers, [](BrowserWindowInterface* browser) {
+    return !browser->GetTabStripModel()->empty();
+  });
+  if (browsers.size() == browsers_.size() && tabs) {
     widget_->Hide();
   }
-  unload->OnWindowClosing();
+  for (BrowserWindowInterface* browser : browsers) {
+    UnloadController::From(browser)->OnWindowClosing();
+  }
 }
 
 void CompleteFrame(BrowserWindowInterface* browser) {
@@ -1156,9 +1279,13 @@ BrowserWindow* CreateFrameWindow(BrowserWindowInterface* browser) {
   return new FrameWindow(browser);
 }
 
+// Only for the window's first browser: the focus manager takes one extensions' registry for each
+// key, so the extensions' own keys, their actions' aside (Keys), are those of its profile.
 views::FocusManager* FocusManagerOf(BrowserWindowInterface* browser) {
   Frame* frame = Frame::From(browser);
-  return frame ? frame->widget()->GetFocusManager() : nullptr;
+  return frame && !frame->browsers().empty() && frame->browsers().front() == browser
+             ? frame->widget()->GetFocusManager()
+             : nullptr;
 }
 
 std::unique_ptr<ExclusiveAccessContext> CreateExclusiveAccessContext(
@@ -1175,18 +1302,18 @@ std::unique_ptr<FindBarOwner> CreateFindBarOwner(BrowserWindowInterface* browser
 ContentsWebView* ContentsViewOf(const BrowserWindowInterface* browser,
                                 const content::WebContents* contents) {
   Frame* frame = Frame::From(browser);
-  Pane* pane = frame ? frame->room()->PaneOf(contents) : nullptr;
+  Pane* pane = frame ? frame->RoomOf(browser)->PaneOf(contents) : nullptr;
   return pane ? pane->page() : nullptr;
 }
 
 views::View* ToastAnchorOf(const BrowserWindowInterface* browser) {
   Frame* frame = Frame::From(browser);
-  return frame ? frame->room()->ActivePane()->toast_anchor() : nullptr;
+  return frame ? frame->RoomOf(browser)->ActivePane()->toast_anchor() : nullptr;
 }
 
 void UpdateDevTools(const content::WebContents* contents) {
   for (auto& [browser, frame] : Frames()) {
-    if (Pane* pane = frame->room()->PaneOf(contents)) {
+    if (Pane* pane = frame->RoomOf(browser)->PaneOf(contents)) {
       pane->UpdateTools();
     }
   }

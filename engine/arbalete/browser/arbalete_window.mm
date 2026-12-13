@@ -46,6 +46,11 @@
 #include "chrome/browser/extensions/extension_view_host.h"
 #include "chrome/browser/extensions/extension_view_host_factory.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/download/download_prefs.h"
+#include "chrome/browser/profiles/delete_profile_helper.h"
+#include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/profiles/profile_metrics.h"
+#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
 #include "chrome/browser/file_select_helper.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/resource_coordinator/lifecycle_unit_state.mojom.h"
@@ -64,6 +69,7 @@
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/ui/tabs/tab_muted_utils.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/unload_controller.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/views/extensions/extension_popup.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
@@ -595,7 +601,7 @@ class Peek : public content::WebContentsDelegate, public views::ViewObserver {
       : browser_(browser),
         window_(window),
         close_(std::move(close)),
-        room_(Frame::From(browser)->room()),
+        room_(Frame::From(browser)->RoomOf(browser)),
         contents_(content::WebContents::Create(
             content::WebContents::CreateParams(browser->GetProfile()))) {
     contents_->SetDelegate(this);
@@ -772,47 +778,134 @@ std::map<BrowserWindowInterface*, std::unique_ptr<Window>>& Windows() {
   return *windows;
 }
 
+// The window's keys, which act for the profile it shows: one target for all its browsers, as its
+// focus manager takes one at high priority for each key. Chrome's keys for a new tab and for its
+// address open the Command Bar instead, those for closing a tab and reopening one go through the
+// app's sidebar, and while Peek shows, those for closing a tab and opening a file close Peek and
+// keep its page in a tab: taken before Chrome's, which go through the same focus manager at normal
+// priority. The extensions' keys run their actions, which Chrome's toolbar takes in its own window.
+class Keys : public ui::AcceleratorTarget {
+ public:
+  explicit Keys(Frame* frame) : frame_(frame) {
+    views::FocusManager* focus = frame_->widget()->GetFocusManager();
+    for (auto [command, name] : {std::pair{IDC_NEW_TAB, "show-overlay"},
+                                 std::pair{IDC_FOCUS_LOCATION, "edit-url"},
+                                 std::pair{IDC_CLOSE_TAB, "close"},
+                                 std::pair{IDC_RESTORE_TAB, "reopen"},
+                                 std::pair{IDC_OPEN_FILE, "keep-peek"}}) {
+      const ui::Accelerator* accelerator =
+          AcceleratorsCocoa::GetInstance()->GetAcceleratorForCommand(command);
+      if (accelerator) {
+        keys_[*accelerator] = name;
+        focus->RegisterAccelerator(*accelerator, ui::AcceleratorManager::kHighPriority, this);
+      }
+    }
+  }
+
+  ~Keys() override { frame_->widget()->GetFocusManager()->UnregisterAccelerators(this); }
+
+  // The keys of the extensions' actions of the profile shown, by extension.
+  void TakeActions(std::map<ui::Accelerator, std::string> actions) {
+    views::FocusManager* focus = frame_->widget()->GetFocusManager();
+    for (const auto& [accelerator, id] : actions_) {
+      focus->UnregisterAccelerator(accelerator, this);
+    }
+    std::erase_if(actions, [&](const auto& action) { return keys_.contains(action.first); });
+    actions_ = std::move(actions);
+    for (const auto& [accelerator, id] : actions_) {
+      focus->RegisterAccelerator(accelerator, ui::AcceleratorManager::kHighPriority, this);
+    }
+  }
+
+  // ui::AcceleratorTarget:
+  bool AcceleratorPressed(const ui::Accelerator& accelerator) override;
+  bool CanHandleAccelerators() const override { return true; }
+
+ private:
+  raw_ptr<Frame> frame_;
+  // The app's commands Chrome's keys run instead of Chrome's own.
+  std::map<ui::Accelerator, std::string> keys_;
+  // The extensions whose action a key runs.
+  std::map<ui::Accelerator, std::string> actions_;
+};
+
+std::map<Frame*, std::unique_ptr<Keys>>& AllKeys() {
+  static base::NoDestructor<std::map<Frame*, std::unique_ptr<Keys>>> keys;
+  return *keys;
+}
+
 // A window the app drives: its sidebar's view, its tabs' pages and its extensions' actions.
 class Window : public TabStripModelObserver,
                public extensions::ExtensionRegistryObserver,
-               public extensions::CommandService::Observer,
-               public ui::AcceleratorTarget {
+               public extensions::CommandService::Observer {
  public:
   explicit Window(BrowserWindowInterface* browser)
-      : browser_(browser), frame_(Frame::From(browser)), id_(browser->GetSessionID().id()) {
+      : browser_(browser), frame_(Frame::From(browser)), id_(frame_->id()) {
     HideGoogleUi(browser_->GetProfile()->GetPrefs());
     // Chrome waits for the user to answer its bubble after a crash, which Arbalete does not show:
     // letting a lock go answers it.
     if (auto* exits = ExitTypeService::GetInstanceForProfile(browser_->GetProfile())) {
       exits->CreateCrashedLock().reset();
     }
-    GetApp()->window_opened(id_, (__bridge void*)frame_->sidebar());
+    // The window opens with its first browser, and closes with its last.
+    if (frame_->browsers().size() == 1) {
+      GetApp()->window_opened(id_, (__bridge void*)frame_->sidebar());
+    }
     TabStripModel* tabs = browser_->GetTabStripModel();
     tabs->AddObserver(this);
     for (int i = 0; i < tabs->count(); ++i) {
       Opened(tabs->GetTabAtIndex(i));
     }
-    if (tabs->GetActiveTab()) {
+    if (tabs->GetActiveTab() && Shown()) {
       GetApp()->page_activated(id_, IdOf(tabs->GetActiveTab()));
     }
     registry_observation_.Observe(
         extensions::ExtensionRegistry::Get(browser_->GetProfile()));
     commands_observation_.Observe(
         extensions::CommandService::Get(browser_->GetProfile()));
+    // The window's keys, with its first browser: one target for each key.
+    if (frame_->browsers().size() == 1) {
+      AllKeys()[frame_] = std::make_unique<Keys>(frame_);
+    }
     ReportActions();
-    TakeKeys();
   }
 
   ~Window() override {
     Peek::Close(std::move(peek_));
-    frame_->widget()->GetFocusManager()->UnregisterAccelerators(this);
     browser_->GetTabStripModel()->RemoveObserver(this);
-    GetApp()->window_closed(id_);
+    if (frame_->browsers().size() == 1) {
+      AllKeys().erase(frame_);
+      GetApp()->window_closed(id_);
+    } else {
+      // Another profile shows from now on, whose actions the app gets.
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(
+                         [](int32_t id) {
+                           for (auto& [browser, open] : Windows()) {
+                             if (open->id() == id && open->Shown()) {
+                               open->ShownChanged();
+                             }
+                           }
+                         },
+                         id_));
+    }
   }
 
   int32_t id() const { return id_; }
   BrowserWindowInterface* browser() { return browser_; }
   Frame* frame() { return frame_; }
+  // Whether the window shows this browser's profile, whose tabs, keys and actions are the app's.
+  bool Shown() const { return frame_->shown() == browser_; }
+
+  // The window shows this browser's profile now, or another's: Peek goes with the profile, and
+  // the app gets the extensions' actions of the profile shown.
+  void ShownChanged() {
+    if (Shown()) {
+      ReportActions();
+    } else {
+      ClosePeek();
+    }
+  }
 
   // Shows `url` in Peek, in place of what it showed.
   void OpenPeek(const GURL& url) {
@@ -875,63 +968,30 @@ class Window : public TabStripModelObserver,
     prefs->SetBoolean(prefs::kSigninAllowed, false);
   }
 
-  // Chrome's keys for a new tab and for its address open the Command Bar instead, those for closing
-  // a tab and reopening one go through the app's sidebar, and while Peek shows, those for closing a
-  // tab and opening a file close Peek and keep its page in a tab: taken before Chrome's, which go
-  // through the same focus manager at normal priority.
-  void TakeKeys() {
-    views::FocusManager* focus = frame_->widget()->GetFocusManager();
-    for (auto [command, name] : {std::pair{IDC_NEW_TAB, "show-overlay"},
-                                 std::pair{IDC_FOCUS_LOCATION, "edit-url"},
-                                 std::pair{IDC_CLOSE_TAB, "close"},
-                                 std::pair{IDC_RESTORE_TAB, "reopen"},
-                                 std::pair{IDC_OPEN_FILE, "keep-peek"}}) {
-      const ui::Accelerator* accelerator =
-          AcceleratorsCocoa::GetInstance()->GetAcceleratorForCommand(command);
-      if (accelerator) {
-        keys_[*accelerator] = name;
-        focus->RegisterAccelerator(*accelerator,
-                                   ui::AcceleratorManager::kHighPriority, this);
-      }
-    }
-  }
-
-  // ui::AcceleratorTarget:
-  bool AcceleratorPressed(const ui::Accelerator& accelerator) override {
-    if (auto action = action_keys_.find(accelerator); action != action_keys_.end()) {
-      // Where the popup of an action clicked in the sidebar's toolbar shows.
-      constexpr int32_t kToolbar = 52;
-      RunExtensionAction(action->second, kToolbar);
-      return true;
-    }
-    auto key = keys_.find(accelerator);
-    if (key == keys_.end()) {
-      return false;
-    }
-    if (key->second == "keep-peek" && !peek_) {
+  // A key of the window's (Keys) while this profile shows.
+ public:
+  bool KeyPressed(const ui::Accelerator& accelerator, const std::string& name) {
+    if (name == "keep-peek" && !peek_) {
       return false;
     }
     // Held down, the key would open the Command Bar again and again, clearing what is typed.
     if (accelerator.IsRepeat()) {
       return true;
     }
-    const std::string name =
-        key->second == "close" && peek_ ? "close-peek" : key->second;
-    return GetApp()->window_command(id_, name.c_str());
+    return GetApp()->window_command(id_, name == "close" && peek_ ? "close-peek" : name.c_str());
   }
-  bool CanHandleAccelerators() const override { return true; }
 
-  // Tells the app the extensions' actions, and takes the keys that run them, which Chrome's toolbar
-  // takes in its own window.
+ private:
+  // Tells the app the extensions' actions of the profile shown, and takes the keys that run them,
+  // which Chrome's toolbar takes in its own window.
   void ReportActions() {
+    if (!Shown()) {
+      return;
+    }
     Profile* profile = browser_->GetProfile();
     auto* manager = extensions::ExtensionActionManager::Get(profile);
     auto* commands = extensions::CommandService::Get(profile);
-    views::FocusManager* focus = frame_->widget()->GetFocusManager();
-    for (const auto& [accelerator, id] : action_keys_) {
-      focus->UnregisterAccelerator(accelerator, this);
-    }
-    action_keys_.clear();
+    std::map<ui::Accelerator, std::string> action_keys;
     std::vector<std::string> ids, names;
     for (const auto& extension :
          extensions::ExtensionRegistry::Get(profile)->enabled_extensions()) {
@@ -943,11 +1003,12 @@ class Window : public TabStripModelObserver,
         if (commands->GetExtensionActionCommand(
                 extension->id(), manager->GetExtensionAction(*extension)->action_type(),
                 extensions::CommandService::ACTIVE, &command, nullptr)) {
-          action_keys_[command.accelerator()] = extension->id();
-          focus->RegisterAccelerator(command.accelerator(),
-                                     ui::AcceleratorManager::kHighPriority, this);
+          action_keys[command.accelerator()] = extension->id();
         }
       }
+    }
+    if (auto keys = AllKeys().find(frame_); keys != AllKeys().end()) {
+      keys->second->TakeActions(std::move(action_keys));
     }
     std::vector<const char*> id_pointers, name_pointers;
     for (size_t i = 0; i < ids.size(); ++i) {
@@ -961,8 +1022,8 @@ class Window : public TabStripModelObserver,
   void Opened(tabs::TabInterface* tab) {
     PageObserver::CreateForWebContents(tab->GetContents());
     GetApp()->page_opened(
-        id_, IdOf(tab),
-        IdOf(browser_->GetTabStripModel()->GetOpenerOfTab(tab->GetHandle())));
+        id_, IdOf(tab), IdOf(browser_->GetTabStripModel()->GetOpenerOfTab(tab->GetHandle())),
+        browser_->GetProfile()->GetBaseName().AsUTF8Unsafe().c_str());
   }
 
   // TabStripModelObserver:
@@ -992,7 +1053,7 @@ class Window : public TabStripModelObserver,
       case TabStripModelChange::kReplaced:
         // Chrome discarded the tab's page: the new one tells the app in its place.
         PageObserver::CreateForWebContents(change.GetReplace()->new_contents);
-        frame_->room()->Replace(change.GetReplace()->old_contents,
+        frame_->RoomOf(browser_)->Replace(change.GetReplace()->old_contents,
                                 change.GetReplace()->new_contents);
         break;
       default:
@@ -1002,8 +1063,9 @@ class Window : public TabStripModelObserver,
     if (selection.active_tab_changed()) {
       ClosePeek();
     }
-    // When the active tab closes, the app shows the tab its sidebar picks, not Chrome's.
-    if (selection.active_tab_changed() && selection.new_tab && !active_closed) {
+    // When the active tab closes, the app shows the tab its sidebar picks, not Chrome's; and the
+    // tabs of a profile hidden are the app's to pick.
+    if (selection.active_tab_changed() && selection.new_tab && !active_closed && Shown()) {
       GetApp()->page_activated(id_, IdOf(selection.new_tab));
     }
   }
@@ -1043,10 +1105,6 @@ class Window : public TabStripModelObserver,
   const raw_ptr<Frame> frame_;
   const int32_t id_;
   std::unique_ptr<Peek> peek_;
-  // The app's commands Chrome's keys run instead of Chrome's own (TakeKeys).
-  std::map<ui::Accelerator, std::string> keys_;
-  // The extensions whose action a key runs (ReportActions).
-  std::map<ui::Accelerator, std::string> action_keys_;
   base::ScopedObservation<extensions::CommandService, extensions::CommandService::Observer>
       commands_observation_{this};
   base::ScopedObservation<extensions::ExtensionRegistry,
@@ -1054,6 +1112,21 @@ class Window : public TabStripModelObserver,
       registry_observation_{this};
   base::WeakPtrFactory<Window> weak_factory_{this};
 };
+
+bool Keys::AcceleratorPressed(const ui::Accelerator& accelerator) {
+  auto open = Windows().find(frame_->shown());
+  if (open == Windows().end()) {
+    return false;
+  }
+  if (auto action = actions_.find(accelerator); action != actions_.end()) {
+    // Where the popup of an action clicked in the sidebar's toolbar shows.
+    constexpr int32_t kToolbar = 52;
+    open->second->RunExtensionAction(action->second, kToolbar);
+    return true;
+  }
+  auto key = keys_.find(accelerator);
+  return key != keys_.end() && open->second->KeyPressed(accelerator, key->second);
+}
 
 // A Little Arbalete window: Chrome's popup window, which a page or the app opens, with the app's
 // bar over its toolbar. The toolbar stays under the bar: Chrome lays the page out below it, and
@@ -1223,13 +1296,61 @@ std::map<BrowserWindowInterface*, std::unique_ptr<Little>>& Littles() {
 
 // ArbaleteEngine (arbalete/app.h):
 
+// The window's browser of the profile it shows.
 Window* Find(int32_t window) {
   for (auto& [browser, open] : Windows()) {
-    if (open->id() == window) {
+    if (open->id() == window && open->Shown()) {
       return open.get();
     }
   }
   return nullptr;
+}
+
+// The profile in its folder of Chrome's data folder, `name`, loaded or made now: null for a name
+// that is not a folder's.
+Profile* ProfileNamed(const char* name) {
+  base::FilePath base = base::FilePath::FromUTF8Unsafe(name);
+  if (base.empty() || base.BaseName() != base || base.ReferencesParent()) {
+    return nullptr;
+  }
+  ProfileManager* profiles = g_browser_process->profile_manager();
+  return profiles->GetProfile(profiles->user_data_dir().Append(base));
+}
+
+// The profile in its folder `name`, if Chrome loaded it.
+Profile* LoadedProfile(const char* name) {
+  base::FilePath base = base::FilePath::FromUTF8Unsafe(name);
+  if (base.empty() || base.BaseName() != base || base.ReferencesParent()) {
+    return nullptr;
+  }
+  ProfileManager* profiles = g_browser_process->profile_manager();
+  return profiles->GetProfileByPath(profiles->user_data_dir().Append(base));
+}
+
+// The window's browser of `profile`, made now if the window has none: it joins the window, its
+// room hidden until one of its pages shows.
+Window* FindFor(int32_t window, Profile* profile) {
+  Window* shown = Find(window);
+  if (!shown || !profile) {
+    return nullptr;
+  }
+  Frame* frame = shown->frame();
+  BrowserWindowInterface* browser = nullptr;
+  // Not one closing, which would take the page with it.
+  for (BrowserWindowInterface* each : frame->browsers()) {
+    if (each->GetProfile() == profile &&
+        !UnloadController::From(each)->is_attempting_to_close_browser() &&
+        !each->IsDeleteScheduled()) {
+      browser = each;
+    }
+  }
+  if (!browser) {
+    Frame::Joining() = frame;
+    browser = CreateBrowserWindow(BrowserWindowCreateParams(*profile, /*from_user_gesture=*/false));
+    Frame::Joining() = nullptr;
+  }
+  auto found = browser ? Windows().find(browser) : Windows().end();
+  return found == Windows().end() ? nullptr : found->second.get();
 }
 
 // The profile of a window the app drives, or of a Little Arbalete window.
@@ -1250,8 +1371,8 @@ bool Closing(BrowserWindowInterface* browser) {
   return browser->GetTabStripModel()->closing_all();
 }
 
-int32_t OpenPage(int32_t window, const char* url) {
-  Window* open = Find(window);
+int32_t OpenPage(int32_t window, const char* profile, const char* url) {
+  Window* open = FindFor(window, ProfileNamed(profile));
   if (!open || Closing(open->browser())) {
     return 0;
   }
@@ -1281,10 +1402,20 @@ void ActivatePage(int32_t page) {
       Closing(tab->GetBrowserWindowInterface())) {
     return;
   }
-  TabStripModel* tabs = tab->GetBrowserWindowInterface()->GetTabStripModel();
+  BrowserWindowInterface* browser = tab->GetBrowserWindowInterface();
+  TabStripModel* tabs = browser->GetTabStripModel();
   int index = tabs->GetIndexOfTab(tab);
   if (index != TabStripModel::kNoTab) {
     tabs->ActivateTabAt(index);
+  }
+  // Then its profile shows, with the page active.
+  Frame* frame = Frame::From(browser);
+  if (frame && frame->Show(browser)) {
+    for (BrowserWindowInterface* each : frame->browsers()) {
+      if (auto open = Windows().find(each); open != Windows().end()) {
+        open->second->ShownChanged();
+      }
+    }
   }
 }
 
@@ -1311,36 +1442,44 @@ void ArrangePages(int32_t window,
                   int32_t count,
                   int32_t pinned) {
   Window* open = Find(window);
-  if (!open || Closing(open->browser())) {
+  if (!open) {
     return;
   }
-  TabStripModel* tabs = open->browser()->GetTabStripModel();
   // SAFETY: the app passes `count` pages.
   base::span<const int32_t> ids =
       UNSAFE_BUFFERS(base::span(pages, static_cast<size_t>(count)));
-  int to = 0;
-  for (size_t i = 0; i < ids.size(); ++i) {
-    tabs::TabInterface* tab = TabOf(ids[i]);
-    int index = tab ? tabs->GetIndexOfTab(tab) : TabStripModel::kNoTab;
-    if (index == TabStripModel::kNoTab) {
+  for (BrowserWindowInterface* browser : open->frame()->browsers()) {
+    if (Closing(browser)) {
       continue;
     }
-    // Pinned tabs come first in a tab strip: pinning moves the tab to the end of them.
-    bool pin = i < static_cast<size_t>(pinned);
-    if (tabs->IsTabPinned(index) != pin) {
-      index = tabs->SetTabPinned(index, pin);
+    TabStripModel* tabs = browser->GetTabStripModel();
+    int to = 0;
+    for (size_t i = 0; i < ids.size(); ++i) {
+      tabs::TabInterface* tab = TabOf(ids[i]);
+      int index = tab ? tabs->GetIndexOfTab(tab) : TabStripModel::kNoTab;
+      if (index == TabStripModel::kNoTab) {
+        continue;
+      }
+      // Pinned tabs come first in a tab strip: pinning moves the tab to the end of them.
+      bool pin = i < static_cast<size_t>(pinned);
+      if (tabs->IsTabPinned(index) != pin) {
+        index = tabs->SetTabPinned(index, pin);
+      }
+      if (index != to) {
+        tabs->MoveWebContentsAt(index, to, /*select_after_move=*/false);
+      }
+      ++to;
     }
-    if (index != to) {
-      tabs->MoveWebContentsAt(index, to, /*select_after_move=*/false);
-    }
-    ++to;
   }
 }
 
 // Like a tab session restore leaves in the background, the page is not loaded; discarded, the
 // extensions see it as such, and showing it loads it.
-int32_t RestorePage(int32_t window, const char* url, const char* title) {
-  Window* open = Find(window);
+int32_t RestorePage(int32_t window,
+                    const char* profile,
+                    const char* url,
+                    const char* title) {
+  Window* open = FindFor(window, ProfileNamed(profile));
   if (!open || Closing(open->browser())) {
     return 0;
   }
@@ -1415,17 +1554,15 @@ void FocusPage(int32_t page) {
   }
 }
 
+// A tab stays in its profile's browsers.
 void MovePage(int32_t page, int32_t window) {
   tabs::TabInterface* tab = TabOf(page);
-  Window* open = Find(window);
-  if (!tab || !open || !tab->GetBrowserWindowInterface() ||
-      tab->GetBrowserWindowInterface() == open->browser() ||
-      Closing(tab->GetBrowserWindowInterface()) || Closing(open->browser())) {
+  BrowserWindowInterface* from = tab ? tab->GetBrowserWindowInterface() : nullptr;
+  if (!from || Closing(from) || !Find(window)) {
     return;
   }
-  BrowserWindowInterface* from = tab->GetBrowserWindowInterface();
-  // A tab stays in its profile's windows.
-  if (from->GetProfile() != open->browser()->GetProfile()) {
+  Window* open = FindFor(window, from->GetProfile());
+  if (!open || from == open->browser() || Closing(open->browser())) {
     return;
   }
   int index = from->GetTabStripModel()->GetIndexOfTab(tab);
@@ -1545,9 +1682,9 @@ history::URLRows HistoryRows(const std::string& json) {
   return rows;
 }
 
-void ImportHistory(int32_t window, const char* json) {
-  Window* open = Find(window);
-  if (!open) {
+void ImportHistory(const char* profile, const char* json) {
+  Profile* named = ProfileNamed(profile);
+  if (!named) {
     return;
   }
   base::ThreadPool::PostTaskAndReplyWithResult(
@@ -1565,7 +1702,7 @@ void ImportHistory(int32_t window, const char* json) {
               service->AddPagesWithDetails(rows, history::SOURCE_FIREFOX_IMPORTED);
             }
           },
-          open->browser()->GetProfile()->GetWeakPtr()));
+          named->GetWeakPtr()));
 }
 
 // The `count` most visited web pages whose address or title holds `text`, its case folded, but
@@ -1681,23 +1818,49 @@ void ApplySettings(bool warn, bool suspend) {
                                              : tuning::MemorySaverModeState::kDisabled));
 }
 
-void KeepAwake(int32_t window, const char* site, bool on) {
-  Window* open = Find(window);
-  if (!open) {
+void KeepAwake(const char* profile, const char* site, bool on) {
+  Profile* named = LoadedProfile(profile);
+  if (!named) {
     return;
   }
-  PrefService* profile = open->browser()->GetProfile()->GetPrefs();
+  PrefService* prefs = named->GetPrefs();
   if (on) {
-    tuning::AddSiteToTabDiscardExceptionsList(profile, site);
+    tuning::AddSiteToTabDiscardExceptionsList(prefs, site);
   } else {
-    ScopedDictPrefUpdate(profile, tuning::kTabDiscardingExceptionsWithTime)->Remove(site);
+    ScopedDictPrefUpdate(prefs, tuning::kTabDiscardingExceptionsWithTime)->Remove(site);
   }
 }
 
-bool HasExtension(int32_t window, const char* id) {
-  Window* open = Find(window);
-  return open && extensions::ExtensionRegistry::Get(open->browser()->GetProfile())
-                     ->GetInstalledExtension(id);
+// Its browsers close first, each alone in its window, and Chrome deletes the folder at the next
+// launch if a page keeps it.
+void DeleteProfile(const char* profile) {
+  base::FilePath base = base::FilePath::FromUTF8Unsafe(profile);
+  ProfileManager* profiles = g_browser_process->profile_manager();
+  if (base.empty() || base.BaseName() != base || base.ReferencesParent() ||
+      base == profiles->GetInitialProfileDir()) {
+    return;
+  }
+  profiles->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
+      profiles->user_data_dir().Append(base), base::DoNothing(),
+      ProfileMetrics::DELETE_PROFILE_SETTINGS);
+}
+
+void SetDownloadFolder(const char* profile, const char* folder, bool ask) {
+  Profile* named = LoadedProfile(profile);
+  if (!named) {
+    return;
+  }
+  base::FilePath path = *folder ? base::FilePath::FromUTF8Unsafe(folder)
+                                : DownloadPrefs::GetDefaultDownloadDirectory();
+  DownloadPrefs* downloads = DownloadPrefs::FromBrowserContext(named);
+  downloads->SetDownloadPath(path);
+  downloads->SetSaveFilePath(path);
+  named->GetPrefs()->SetBoolean(prefs::kPromptForDownload, ask);
+}
+
+bool HasExtension(const char* profile, const char* id) {
+  Profile* named = ProfileNamed(profile);
+  return named && extensions::ExtensionRegistry::Get(named)->GetInstalledExtension(id);
 }
 
 // Chrome's Web Store install without its prompt, as the user already picked the extension:
@@ -1729,10 +1892,9 @@ class SilentWebstoreInstall : public extensions::WebstoreInstallWithPrompt {
   }
 };
 
-void InstallExtension(int32_t window, const char* id) {
-  if (Window* open = Find(window)) {
-    base::MakeRefCounted<SilentWebstoreInstall>(id, open->browser()->GetProfile())
-        ->BeginInstall();
+void InstallExtension(const char* profile, const char* id) {
+  if (Profile* named = ProfileNamed(profile)) {
+    base::MakeRefCounted<SilentWebstoreInstall>(id, named)->BeginInstall();
   }
 }
 
@@ -1743,10 +1905,10 @@ base::Time SinceWindowsEpoch(const base::Value* micros) {
                                                                             : 0)));
 }
 
-void ImportCookies(int32_t window, const char* json) {
-  Window* open = Find(window);
+void ImportCookies(const char* profile, const char* json) {
+  Profile* named = ProfileNamed(profile);
   std::optional<base::ListValue> list = base::JSONReader::ReadList(json, base::JSON_PARSE_RFC);
-  if (!open || !list) {
+  if (!named || !list) {
     return;
   }
   std::vector<net::CanonicalCookie> cookies;
@@ -1781,10 +1943,8 @@ void ImportCookies(int32_t window, const char* json) {
   if (cookies.size() < list->size()) {
     LOG(WARNING) << "cannot import " << list->size() - cookies.size() << " cookies";
   }
-  network::mojom::CookieManager* manager = open->browser()
-                                               ->GetProfile()
-                                               ->GetDefaultStoragePartition()
-                                               ->GetCookieManagerForBrowserProcess();
+  network::mojom::CookieManager* manager =
+      named->GetDefaultStoragePartition()->GetCookieManagerForBrowserProcess();
   // The profile's own come first: a sign-in there is the newer one.
   manager->GetAllCookies(base::BindOnce(
       [](base::WeakPtr<Profile> profile, std::vector<net::CanonicalCookie> imported,
@@ -1811,7 +1971,7 @@ void ImportCookies(int32_t window, const char* json) {
         }
         manager->FlushCookieStore(base::DoNothing());
       },
-      open->browser()->GetProfile()->GetWeakPtr(), std::move(cookies)));
+      named->GetWeakPtr(), std::move(cookies)));
 }
 
 // Adds an import's passwords once it has the store's, to leave out those it has.
@@ -1854,13 +2014,12 @@ class PasswordImport : public password_manager::PasswordStoreConsumer {
   base::WeakPtrFactory<PasswordImport> weak_factory_{this};
 };
 
-void ImportPasswords(int32_t window, const char* json) {
-  Window* open = Find(window);
+void ImportPasswords(const char* profile, const char* json) {
+  Profile* named = ProfileNamed(profile);
   std::optional<base::ListValue> list = base::JSONReader::ReadList(json, base::JSON_PARSE_RFC);
   scoped_refptr<password_manager::PasswordStoreInterface> store =
-      open ? ProfilePasswordStoreFactory::GetForProfile(open->browser()->GetProfile(),
-                                                        ServiceAccessType::EXPLICIT_ACCESS)
-           : nullptr;
+      named ? ProfilePasswordStoreFactory::GetForProfile(named, ServiceAccessType::EXPLICIT_ACCESS)
+            : nullptr;
   if (!store || !list) {
     return;
   }
@@ -1896,7 +2055,7 @@ constexpr ArbaleteEngine kEngine = {
     &PeekPage, &SendDevTools, &MutePage, &ImportHistory, &HasExtension, &InstallExtension,
     &ImportCookies, &ImportPasswords, &OpenWindow,
     &ToggleDevTools, &ShowSidebar, &InPageFullScreen, &ApplySettings,
-    &KeepAwake, &FindHistory, &PageHistory};
+    &KeepAwake, &FindHistory, &PageHistory, &SetDownloadFolder, &DeleteProfile};
 
 // Whether the app started, with the first window it drives.
 bool& Started() {
@@ -2001,6 +2160,9 @@ void InitWindow(BrowserWindowInterface* browser) {
   }
   if (!Started()) {
     Started() = true;
+    // A launch opens a window of the profile used last, not Chrome's picker of profiles, which
+    // shows once Chrome has several (decision 0020, section 38).
+    g_browser_process->local_state()->SetBoolean(prefs::kBrowserShowProfilePickerOnStartup, false);
     GetApp()->start(&kEngine);
   }
   // From the first window on, before its view shows: a page it opens at once may download.

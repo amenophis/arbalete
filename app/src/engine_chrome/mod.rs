@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 /// What the app calls in Chromium: `ArbaleteEngine` in `engine/arbalete/app.h`.
 #[repr(C)]
 pub struct Engine {
-    open_page: unsafe extern "C" fn(window: i32, url: *const c_char) -> i32,
+    open_page: unsafe extern "C" fn(window: i32, profile: *const c_char, url: *const c_char) -> i32,
     post: unsafe extern "C" fn(
         task: unsafe extern "C" fn(*mut c_void),
         context: *mut c_void,
@@ -20,8 +20,12 @@ pub struct Engine {
     activate_page: unsafe extern "C" fn(page: i32),
     close_page: unsafe extern "C" fn(page: i32),
     arrange_pages: unsafe extern "C" fn(window: i32, pages: *const i32, count: i32, pinned: i32),
-    restore_page:
-        unsafe extern "C" fn(window: i32, url: *const c_char, title: *const c_char) -> i32,
+    restore_page: unsafe extern "C" fn(
+        window: i32,
+        profile: *const c_char,
+        url: *const c_char,
+        title: *const c_char,
+    ) -> i32,
     go_page: unsafe extern "C" fn(page: i32, offset: i32),
     page_can_go: unsafe extern "C" fn(page: i32, offset: i32) -> bool,
     reload_page: unsafe extern "C" fn(page: i32, bypass_cache: bool),
@@ -44,17 +48,17 @@ pub struct Engine {
     peek_page: unsafe extern "C" fn(window: i32, action: i32),
     send_devtools: unsafe extern "C" fn(page: i32, message: *const c_char),
     mute_page: unsafe extern "C" fn(page: i32, muted: bool),
-    import_history: unsafe extern "C" fn(window: i32, json: *const c_char),
-    has_extension: unsafe extern "C" fn(window: i32, id: *const c_char) -> bool,
-    install_extension: unsafe extern "C" fn(window: i32, id: *const c_char),
-    import_cookies: unsafe extern "C" fn(window: i32, json: *const c_char),
-    import_passwords: unsafe extern "C" fn(window: i32, json: *const c_char),
+    import_history: unsafe extern "C" fn(profile: *const c_char, json: *const c_char),
+    has_extension: unsafe extern "C" fn(profile: *const c_char, id: *const c_char) -> bool,
+    install_extension: unsafe extern "C" fn(profile: *const c_char, id: *const c_char),
+    import_cookies: unsafe extern "C" fn(profile: *const c_char, json: *const c_char),
+    import_passwords: unsafe extern "C" fn(profile: *const c_char, json: *const c_char),
     open_window: unsafe extern "C" fn(window: i32),
     toggle_devtools: unsafe extern "C" fn(window: i32),
     show_sidebar: unsafe extern "C" fn(window: i32, shown: bool),
     in_page_full_screen: unsafe extern "C" fn(window: i32) -> bool,
     apply_settings: unsafe extern "C" fn(warn: bool, suspend: bool),
-    keep_awake: unsafe extern "C" fn(window: i32, site: *const c_char, on: bool),
+    keep_awake: unsafe extern "C" fn(profile: *const c_char, site: *const c_char, on: bool),
     find_history: unsafe extern "C" fn(
         window: i32,
         text: *const c_char,
@@ -63,6 +67,9 @@ pub struct Engine {
         context: *mut c_void,
     ),
     page_history: unsafe extern "C" fn(page: i32, answer: HistoryAnswer, context: *mut c_void),
+    set_download_folder:
+        unsafe extern "C" fn(profile: *const c_char, folder: *const c_char, ask: bool),
+    delete_profile: unsafe extern "C" fn(profile: *const c_char),
 }
 
 /// `ArbaleteHistoryAnswer` in `engine/arbalete/app.h`.
@@ -115,19 +122,22 @@ impl Window {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Page(i32);
 
-/// Opens `url` in a new background tab at the end of `window`'s tabs; none for a window that is
-/// gone.
-pub fn open_page(window: Window, url: &str) -> Option<Page> {
-    let url = CString::new(url).ok()?;
-    let page = unsafe { (engine().open_page)(window.0, url.as_ptr()) };
+/// Opens `url` in a new background tab at the end of `window`'s tabs of `profile`, a folder of
+/// Chrome's data folder; none for a window that is gone.
+pub fn open_page(window: Window, profile: &str, url: &str) -> Option<Page> {
+    let (profile, url) = (CString::new(profile).ok()?, CString::new(url).ok()?);
+    let page = unsafe { (engine().open_page)(window.0, profile.as_ptr(), url.as_ptr()) };
     (page != 0).then_some(Page(page))
 }
 
-/// Adds an unloaded tab at the end of `window`'s tabs, on `url` with `title`, discarded as Chrome
-/// discards a tab; none for a window that is gone. Showing it loads it.
-pub fn restore_page(window: Window, url: &str, title: &str) -> Option<Page> {
+/// Adds an unloaded tab at the end of `window`'s tabs of `profile`, on `url` with `title`,
+/// discarded as Chrome discards a tab; none for a window that is gone. Showing it loads it.
+pub fn restore_page(window: Window, profile: &str, url: &str, title: &str) -> Option<Page> {
+    let profile = CString::new(profile).ok()?;
     let (url, title) = (CString::new(url).ok()?, CString::new(title).ok()?);
-    let page = unsafe { (engine().restore_page)(window.0, url.as_ptr(), title.as_ptr()) };
+    let page = unsafe {
+        (engine().restore_page)(window.0, profile.as_ptr(), url.as_ptr(), title.as_ptr())
+    };
     (page != 0).then_some(Page(page))
 }
 
@@ -205,9 +215,9 @@ pub fn history_json(entries: &[arbalete_core::history::Entry]) -> String {
     serde_json::Value::from(list).to_string()
 }
 
-/// Adds cookies imported from another browser to `window`'s profile, but those it has. Their
-/// values are sign-ins: the JSON goes nowhere else.
-pub fn import_cookies(window: Window, cookies: &[arbalete_core::import::cookies::Cookie]) {
+/// Adds cookies imported from another browser to `profile`, but those it has. Their values are
+/// sign-ins: the JSON goes nowhere else.
+pub fn import_cookies(profile: &str, cookies: &[arbalete_core::import::cookies::Cookie]) {
     let list: Vec<_> = cookies
         .iter()
         .map(|cookie| {
@@ -220,22 +230,24 @@ pub fn import_cookies(window: Window, cookies: &[arbalete_core::import::cookies:
             })
         })
         .collect();
-    if let Ok(json) = CString::new(serde_json::Value::from(list).to_string()) {
-        unsafe { (engine().import_cookies)(window.0, json.as_ptr()) };
+    let json = CString::new(serde_json::Value::from(list).to_string());
+    if let (Ok(profile), Ok(json)) = (CString::new(profile), json) {
+        unsafe { (engine().import_cookies)(profile.as_ptr(), json.as_ptr()) };
     }
 }
 
-/// Adds passwords imported from another browser to `window`'s profile, but those it has for the
-/// same site and user name. Secret, as the cookies.
-pub fn import_passwords(window: Window, passwords: &[arbalete_core::import::passwords::Password]) {
+/// Adds passwords imported from another browser to `profile`, but those it has for the same site
+/// and user name. Secret, as the cookies.
+pub fn import_passwords(profile: &str, passwords: &[arbalete_core::import::passwords::Password]) {
     let list: Vec<_> = passwords
         .iter()
         .map(
             |p| serde_json::json!({ "url": p.url, "username": p.username, "password": p.password }),
         )
         .collect();
-    if let Ok(json) = CString::new(serde_json::Value::from(list).to_string()) {
-        unsafe { (engine().import_passwords)(window.0, json.as_ptr()) };
+    let json = CString::new(serde_json::Value::from(list).to_string());
+    if let (Ok(profile), Ok(json)) = (CString::new(profile), json) {
+        unsafe { (engine().import_passwords)(profile.as_ptr(), json.as_ptr()) };
     }
 }
 
@@ -266,32 +278,49 @@ pub fn apply_settings(warn: bool, suspend: bool) {
     unsafe { (engine().apply_settings)(warn, suspend) };
 }
 
-/// Keeps the pages of `site`, a host and maybe a port, loaded in `window`'s profile, or no longer.
-pub fn keep_awake(window: Window, site: &str, on: bool) {
+/// Keeps the pages of `site`, a host and maybe a port, loaded in `profile`, or no longer.
+pub fn keep_awake(profile: &str, site: &str, on: bool) {
     // Chrome's filter takes a host for its subdomains too, but after a dot.
-    if let Ok(site) = CString::new(format!(".{site}")) {
-        unsafe { (engine().keep_awake)(window.0, site.as_ptr(), on) };
+    if let (Ok(profile), Ok(site)) = (CString::new(profile), CString::new(format!(".{site}"))) {
+        unsafe { (engine().keep_awake)(profile.as_ptr(), site.as_ptr(), on) };
     }
 }
 
-/// Whether the extension `id` is installed in `window`'s profile.
-pub fn has_extension(window: Window, id: &str) -> bool {
-    CString::new(id).is_ok_and(|id| unsafe { (engine().has_extension)(window.0, id.as_ptr()) })
+/// Where `profile`'s downloads go, and whether they ask where each time.
+pub fn set_download_folder(profile: &str, folder: &Path, ask: bool) {
+    let folder = CString::new(folder.to_string_lossy().as_bytes());
+    if let (Ok(profile), Ok(folder)) = (CString::new(profile), folder) {
+        unsafe { (engine().set_download_folder)(profile.as_ptr(), folder.as_ptr(), ask) };
+    }
 }
 
-/// Installs the extension `id` from the Chrome Web Store into `window`'s profile, without asking:
+/// Deletes `profile`, its tabs closed and its data gone.
+pub fn delete_profile(profile: &str) {
+    if let Ok(profile) = CString::new(profile) {
+        unsafe { (engine().delete_profile)(profile.as_ptr()) };
+    }
+}
+
+/// Whether the extension `id` is installed in `profile`.
+pub fn has_extension(profile: &str, id: &str) -> bool {
+    let (Ok(profile), Ok(id)) = (CString::new(profile), CString::new(id)) else {
+        return false;
+    };
+    unsafe { (engine().has_extension)(profile.as_ptr(), id.as_ptr()) }
+}
+
+/// Installs the extension `id` from the Chrome Web Store into `profile`, without asking:
 /// the user picked it.
-pub fn install_extension(window: Window, id: &str) {
-    if let Ok(id) = CString::new(id) {
-        unsafe { (engine().install_extension)(window.0, id.as_ptr()) };
+pub fn install_extension(profile: &str, id: &str) {
+    if let (Ok(profile), Ok(id)) = (CString::new(profile), CString::new(id)) {
+        unsafe { (engine().install_extension)(profile.as_ptr(), id.as_ptr()) };
     }
 }
 
-/// Adds pages imported from another browser (`history_json`) to the history of `window`'s
-/// profile.
-pub fn import_history(window: Window, json: &str) {
-    if let Ok(json) = CString::new(json) {
-        unsafe { (engine().import_history)(window.0, json.as_ptr()) };
+/// Adds pages imported from another browser (`history_json`) to the history of `profile`.
+pub fn import_history(profile: &str, json: &str) {
+    if let (Ok(profile), Ok(json)) = (CString::new(profile), CString::new(json)) {
+        unsafe { (engine().import_history)(profile.as_ptr(), json.as_ptr()) };
     }
 }
 
@@ -454,9 +483,15 @@ pub unsafe extern "C" fn arbalete_engine_window_command(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn arbalete_engine_page_opened(window: i32, page: i32, opener: i32) {
+pub extern "C" fn arbalete_engine_page_opened(
+    window: i32,
+    page: i32,
+    opener: i32,
+    profile: *const c_char,
+) {
     let opener = (opener != 0).then_some(Page(opener));
-    crate::tabs::page_opened(Window(window), Page(page), opener);
+    let profile = unsafe { text(profile) };
+    crate::tabs::page_opened(Window(window), Page(page), opener, &profile);
 }
 
 #[unsafe(no_mangle)]

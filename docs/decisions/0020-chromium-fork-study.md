@@ -841,6 +841,8 @@ controls' switch, which the settings file holds until they are ported.
 
 ## 22. The import assistant (step 4)
 
+> Changed by section 38: each browser profile goes into its own profile.
+
 The import assistant comes as in the CEF build (decision 0007), over the window's room: the same
 view, the browsers found in the user's home (`ARBALETE_HOME` in tests), read on a thread of its own
 by the core, whose Spaces, tabs, favorites, folders, splits and icons go into the sidebar's model,
@@ -855,6 +857,9 @@ takes work from any thread onto the main one, which the import's thread needs. N
 The welcome flow, which imports at the first launch, comes in section 25.
 
 ## 23. The extensions an import finds (step 4)
+
+> Changed by section 38: they are offered and installed for the profile each browser profile was
+> imported into.
 
 As in the CEF build (decision 0008), the assistant goes on, once an import is done, with the Chrome
 Web Store extensions of the Chromium profiles imported, Arc's included, each with a switch, all on.
@@ -872,6 +877,8 @@ The package Chrome downloads for each is not the user's download: the downloads 
 as it does Chrome's own.
 
 ## 24. The cookies and saved passwords an import brings (step 4)
+
+> Changed by section 38: they go to the profile each browser profile was imported into.
 
 As in the CEF build (decisions 0012 and 0015), the assistant offers the cookies and the saved
 passwords of the Chromium browsers ticked. Each browser's key is read once, in the user's
@@ -1092,6 +1099,9 @@ from a page that keeps it, which comes with the shortcuts' settings.
 
 ## 33. The settings (step 4)
 
+> Changed by section 38: the profiles can be created, deleted and given a download location, and the
+> sites kept awake go to every profile.
+
 Decided on 2026-12-10. Arbalete › Settings… (⌘,) and the Command Bar open the CEF build's settings
 window, rather than Chrome's page, which All Settings, under a profile, still opens. Both engines share
 what it shows and changes (`app/src/settings.rs`). It offers only what this engine applies.
@@ -1145,6 +1155,8 @@ Not ported yet: the swipes that open and close the library; its slide; and a Spa
 
 ## 35. History (step 4)
 
+> Changed by section 38: each profile has its own history.
+
 Decided on 2026-12-10. Chrome keeps the history, and the app keeps none of its own on this engine.
 
 - **The Command Bar** lists the pages visited that answer what is typed, and with nothing typed the
@@ -1164,6 +1176,8 @@ Decided on 2026-12-10. Chrome keeps the history, and the app keeps none of its o
 The interface grows by `find_history` and `page_history`. No new patch.
 
 ## 36. Creating Spaces and their themes (step 4)
+
+> Changed by section 38: a Space's profile can be picked.
 
 Decided on 2026-12-10. A new Space, its name, its icon and its theme are the CEF build's: the form in
 the sidebar, the icon picker and the theme picker (`app/macos/SpaceDraft.swift`, `EmojiPicker.swift`,
@@ -1187,6 +1201,8 @@ profile holds them all for now: the form, the menu and the library name it, but 
 nothing.
 
 ## 37. Arbalete's own window (step 4)
+
+> Changed by section 38: the window holds one browser per profile.
 
 Decided on 2026-12-10. Replaces option C of section 2 by its fallback, B, for the main window.
 
@@ -1236,3 +1252,42 @@ Not done: Chrome's side panel, its tab search, its sharing, its zoom and bookmar
 have no place to show. The page is flush with the sidebar, without Arc's margins in the Space's color.
 
 No new call in the C interface.
+
+## 38. Profiles (step 4)
+
+Decided on 2026-12-10, with section 37. Each profile of the sidebar is a Chrome profile of its own, as in
+Arc: its cookies, history, passwords and extensions apart.
+
+- **Its folder** in Chrome's data folder: the first profile, the Default one, which cannot be deleted, has
+  Chrome's first one (`Default`); the others are named after their id (`Profile 20`), as the CEF build
+  names their folders in its own.
+- **A window holds one browser per profile** whose pages it has, made as the first page of that profile
+  opens in it, and gone with its last tab. Each browser has its own room, with its panes and infobars. The
+  window shows the room of the page it activated last, so a Space's page shows in its profile. For the app,
+  the window keeps the id of its first browser, opens with it and closes with the last one. The menu, the
+  keys, the extensions' actions and Peek are those of the profile shown, whose browser Chrome sees as the
+  active one. The extensions' own keys, apart from their actions', are those of the profile of the
+  window's first browser: the window takes one registry of them for each key.
+- **A page stays in its profile**: a tab moved into a Space of another profile, or whose Space changes
+  profile, closes and opens again in the new one, unloaded until it shows.
+- **Close Window and the window's close button** close every browser of the window. A page asking the
+  user to stay keeps only its own browser, and the window with it. A browser leaves the window alone as
+  its last tab closes or as its profile is deleted.
+- **Chrome's profile picker** no longer shows at launch, which it does once there are several profiles: a
+  launch opens a window of the profile used last, which the app fills with its Spaces.
+- **Creating and deleting a profile, a Space's profile and the download location** come from the CEF
+  build's settings, menus and dialog. A profile deleted goes through Chrome's own deletion, which closes its
+  tabs and deletes its folder.
+- **Imports** put each browser profile's cookies, passwords, history and extensions into the profile it was
+  imported into.
+- **The download location and the sites kept awake** go to each profile as its first page opens: Chrome
+  keeps them per profile, and loads a profile only once a page needs it.
+
+The interface: `open_page` and `restore_page` take the profile; `keep_awake`, `import_history`,
+`import_cookies`, `import_passwords`, `has_extension` and `install_extension` take a profile instead of a
+window; `set_download_folder` and `delete_profile` come. No new patch.
+
+Not done: a page that an extension opens in a profile not shown joins the Space shown, then opens again in
+that Space's profile; the Chrome pages that the profile settings open (history, passwords, extensions) show in the
+profile shown; Chrome's own pages call a new profile "Person 2"; extensions see one window per profile.
+

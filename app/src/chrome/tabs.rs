@@ -56,6 +56,8 @@ struct App {
     /// Each tab's page, while it has one, and each such page's tab.
     pages: HashMap<NodeId, Page>,
     tabs: HashMap<Page, NodeId>,
+    /// The profile each page is in, as it opened: a tab now another profile's opens again in it.
+    profiles: HashMap<Page, ProfileId>,
     /// The pages of tabs not loaded: discarded tabs.
     discarded: HashSet<Page>,
     /// Pages outside the model, which the tab strip opened on its own, with their address once
@@ -245,7 +247,7 @@ pub fn window_opened(window: Window, sidebar: *mut c_void) {
         app.open.len() == 1
     });
     ui::attach(window, sidebar);
-    crate::settings_ui::window_opened(window, first);
+    crate::settings_ui::window_opened(first);
     if first {
         ui::watch_links();
     }
@@ -503,10 +505,14 @@ pub fn window_closed(window: Window) {
     }
 }
 
-pub fn page_opened(window: Window, page: Page, _opener: Option<Page>) {
+pub fn page_opened(window: Window, page: Page, _opener: Option<Page>, profile: &str) {
     let claimed = OPENING.take();
     if !with(|app| app.drives(window)) {
         return;
+    }
+    let profile = with(|app| crate::profiles::named(&app.sidebar, profile));
+    if let Some(profile) = profile {
+        crate::profiles::seen(profile);
     }
     update(|app| {
         // Moved from another window.
@@ -515,6 +521,10 @@ pub fn page_opened(window: Window, page: Page, _opener: Option<Page>) {
         }
         crate::boosts::page_ready(page);
         crate::media::page_ready(page);
+        // A page in a profile its tab's Space does not have opens again in the right one
+        // (`sync`).
+        let profile = profile.unwrap_or_else(|| app.shown_profile(window));
+        app.profiles.insert(page, profile);
         match claimed {
             Some(Opening::Tab(tab)) => {
                 app.pages.insert(tab, page);
@@ -749,6 +759,7 @@ pub fn page_closed(page: Page) {
         app.located.remove(&page);
         app.loading.remove(&page);
         app.discarded.remove(&page);
+        app.profiles.remove(&page);
         if app.strays.remove(&page).is_some() {
             if app.front == Some(page) {
                 app.front = None;
@@ -1276,10 +1287,12 @@ fn run_command(window: Window, command: Command) {
         Command::ImportReady => crate::import::send_sources(window),
         Command::CloseImport => crate::import::close(window),
         Command::Import(choices) => crate::import::run(window, choices),
-        // One Chrome profile holds every profile's extensions.
+        // Each into the profile the import picked.
         Command::InstallExtensions(list) => {
             for extension in list {
-                engine::install_extension(window, &extension.id);
+                let profile =
+                    with(|app| crate::profiles::chrome_name(&app.sidebar, extension.profile));
+                engine::install_extension(&profile, &extension.id);
             }
         }
         Command::NewWindow => engine::open_window(window),
@@ -1339,6 +1352,11 @@ fn run_command(window: Window, command: Command) {
         | Command::SetSearchEngine(..)
         | Command::SetUrlRouting(_)
         | Command::ProfilePage(..) => crate::settings_ui::command(window, command),
+        Command::NewProfile
+        | Command::CreateProfile { .. }
+        | Command::DeleteProfile(_)
+        | Command::SetDownloadLocation(..)
+        | Command::SetSpaceProfile(..) => crate::profiles::command(window, command),
         // The rest is not ported to //chrome yet.
         _ => {}
     }
@@ -1475,6 +1493,17 @@ fn hide_overlay(window: Window) {
 impl App {
     fn drives(&self, window: Window) -> bool {
         self.open.iter().any(|shown| shown.window == window)
+    }
+
+    /// The profile of the Space `window` shows, the view staying as it was.
+    fn shown_profile(&mut self, window: Window) -> ProfileId {
+        let viewing = self.viewing;
+        self.view(window);
+        let profile = self.sidebar.displayed().profile;
+        if let Some(viewing) = viewing {
+            self.view(viewing);
+        }
+        profile
     }
 
     /// Makes the sidebar, `front` and `overlay` `window`'s, keeping those of the window they
@@ -1776,18 +1805,31 @@ fn engine_url(url: &str) -> &str {
     }
 }
 
-/// Opens a page at the end of `window`'s tabs, for `what`.
+/// Opens a page at the end of `window`'s tabs, for `what`: in its tab's profile, or else in the
+/// one the window shows.
 fn open(window: Window, what: Opening, url: &str) -> Option<Page> {
+    let profile = with_mut(|app| {
+        let profile = match what {
+            Opening::Tab(tab) => app.sidebar.profile_of(tab),
+            _ => None,
+        };
+        let profile = profile.unwrap_or_else(|| app.shown_profile(window));
+        crate::profiles::chrome_name(&app.sidebar, profile)
+    });
     OPENING.set(Some(what));
-    let page = engine::open_page(window, url);
+    let page = engine::open_page(window, &profile, url);
     OPENING.set(None);
     page
 }
 
-/// Adds `tab`'s page, discarded.
+/// Adds `tab`'s page, discarded, in its profile.
 fn restore(window: Window, tab: NodeId, url: &str, title: &str) -> Option<Page> {
+    let profile = with(|app| {
+        let profile = app.sidebar.profile_of(tab)?;
+        Some(crate::profiles::chrome_name(&app.sidebar, profile))
+    })?;
     OPENING.set(Some(Opening::Tab(tab)));
-    let page = engine::restore_page(window, url, title);
+    let page = engine::restore_page(window, &profile, url, title);
     OPENING.set(None);
     page
 }
@@ -1798,6 +1840,22 @@ fn restore(window: Window, tab: NodeId, url: &str, title: &str) -> Option<Page> 
 fn sync() {
     // The tabs left count as shown until now, and those shown from now on.
     with_mut(|app| app.touch_shown(now()));
+    // A tab moved into another profile's Space, or whose Space changed profile, opens again there:
+    // a page stays in its profile for life.
+    with_mut(|app| {
+        let moved: Vec<NodeId> = app
+            .pages
+            .iter()
+            .filter(|&(&tab, page)| {
+                let opened = app.profiles.get(page).copied();
+                opened.is_some() && opened != app.sidebar.profile_of(tab)
+            })
+            .map(|(&tab, _)| tab)
+            .collect();
+        for tab in moved {
+            app.unload(tab);
+        }
+    });
     // The focused window first, which takes the page it shows from another window.
     let focused = with(|app| app.focused);
     let windows: Vec<Window> = with(|app| {

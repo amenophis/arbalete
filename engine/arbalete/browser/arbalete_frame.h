@@ -10,6 +10,7 @@
 
 #import <AppKit/AppKit.h>
 
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -89,7 +90,8 @@ class Room : public views::View, public infobars::InfoBarContainer::Delegate {
   raw_ptr<InfoBarContainerView> infobars_;
 };
 
-// The window itself, around its sidebar and its room.
+// The window itself, around its sidebar and the room of the profile shown: one browser per profile
+// of the window's Spaces, its pages in its own room (decision 0020, section 38).
 class Frame : public views::WidgetDelegate, public views::WidgetObserver {
  public:
   explicit Frame(BrowserWindowInterface* browser);
@@ -97,14 +99,30 @@ class Frame : public views::WidgetDelegate, public views::WidgetObserver {
 
   // The window the browser's pages show in, null when it is one of Chrome's.
   static Frame* From(const BrowserWindowInterface* browser);
+  // The window a browser made now joins, rather than a window of its own.
+  static Frame*& Joining();
 
+  // The window's id for the app: its first browser's.
+  int32_t id() const { return id_; }
   views::Widget* widget() const { return widget_.get(); }
-  Room* room() const { return room_; }
+  const std::vector<raw_ptr<BrowserWindowInterface>>& browsers() const { return browsers_; }
+  // The browser of the profile shown, whose room shows.
+  BrowserWindowInterface* shown() const { return shown_; }
+  Room* room() const { return RoomOf(shown_); }
+  Room* RoomOf(const BrowserWindowInterface* browser) const;
   NSView* sidebar() const { return sidebar_; }
   // What Chrome's bubbles hang from: the room's top right corner.
   views::View* corner() const { return corner_; }
   // What an extension's popup hangs from: the sidebar's right edge, `y` points from the top.
   views::View* AnchorAt(int y);
+
+  // A browser joins the window, with its room, or leaves it.
+  void Add(BrowserWindowInterface* browser);
+  void Remove(BrowserWindowInterface* browser);
+  // Shows the browser's room in place of the other's. False if it already showed.
+  bool Show(BrowserWindowInterface* browser);
+  // Closes the browsers, each page free to ask the user to stay.
+  void Close(std::vector<raw_ptr<BrowserWindowInterface>> browsers);
 
   // Shows the sidebar beside the room, or hides it, laid out now: the app then shows its own over
   // the page.
@@ -133,10 +151,12 @@ class Frame : public views::WidgetDelegate, public views::WidgetObserver {
   void ActiveChanged();
   void CloseRequested(views::Widget::ClosedReason reason);
 
-  const raw_ptr<BrowserWindowInterface> browser_;
+  const int32_t id_;
+  std::vector<raw_ptr<BrowserWindowInterface>> browsers_;
+  raw_ptr<BrowserWindowInterface> shown_ = nullptr;
+  std::map<const BrowserWindowInterface*, raw_ptr<Room>> rooms_;
   std::unique_ptr<views::Widget> widget_;
   raw_ptr<views::View> body_ = nullptr;
-  raw_ptr<Room> room_ = nullptr;
   raw_ptr<views::View> corner_ = nullptr;
   raw_ptr<views::View> anchor_ = nullptr;
   NSView* __strong sidebar_ = nil;

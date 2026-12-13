@@ -47,6 +47,8 @@ mod picture;
 mod permissions;
 mod popup_menu;
 // The settings, which only the commands name so far.
+#[path = "chrome/profiles.rs"]
+mod profiles;
 #[path = "chrome/scripting.rs"]
 mod scripting;
 #[allow(dead_code)]

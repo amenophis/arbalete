@@ -23,30 +23,36 @@ extern "C" {
 // page's or the window's profile, empty without one, and `pages`, a list.
 typedef void (*ArbaleteHistoryAnswer)(void* context, const char* profile, const char* pages);
 
-// What the app calls in Chromium.
+// What the app calls in Chromium. A window holds pages of several profiles, one browser of
+// Chrome's for each, and shows one profile at a time: that of the page it last activated. A profile
+// is named by its folder in Chrome's data folder, like "Default".
 typedef struct {
-  // Opens `url` in a new background tab at the end of the window's tabs: its page, or 0 for a
-  // window that is gone.
-  int32_t (*open_page)(int32_t window, const char* url);
+  // Opens `url` in a new background tab at the end of the window's tabs of `profile`: its page, or
+  // 0 for a window that is gone.
+  int32_t (*open_page)(int32_t window, const char* profile, const char* url);
   // Runs `task(context)` on the main thread in `delay_ms` milliseconds, 0 for once the current
   // work is done. Called from any thread.
   void (*post)(void (*task)(void* context), void* context, int64_t delay_ms);
   // Runs the extension's action on the window's active tab, as Chrome's toolbar button does. Its
   // popup hangs beside the sidebar, `y` points from its top.
   void (*run_extension_action)(int32_t window, const char* extension, int32_t y);
-  // Shows the page, its window's tab.
+  // Shows the page, its window's tab, and its profile in the window.
   void (*activate_page)(int32_t page);
   // Closes the page's tab: the page then reports it closed.
   void (*close_page)(int32_t page);
-  // Orders the window's tabs: `pages`, `count` of them, first and in that order, the first
-  // `pinned` of them pinned, the others not; the window's other tabs after them.
+  // Orders the window's tabs of each profile: `pages`, `count` of them, first and in that order,
+  // the first `pinned` of them pinned, the others not; the window's other tabs after them.
   void (*arrange_pages)(int32_t window,
                         const int32_t* pages,
                         int32_t count,
                         int32_t pinned);
-  // Adds an unloaded tab at the end of the window's tabs, on `url` with `title`, discarded as
-  // Chrome discards a tab: its page, or 0 for a window that is gone. Showing it loads it.
-  int32_t (*restore_page)(int32_t window, const char* url, const char* title);
+  // Adds an unloaded tab at the end of the window's tabs of `profile`, on `url` with `title`,
+  // discarded as Chrome discards a tab: its page, or 0 for a window that is gone. Showing it loads
+  // it.
+  int32_t (*restore_page)(int32_t window,
+                          const char* profile,
+                          const char* url,
+                          const char* title);
   // Goes `offset` entries back in the page's history, if negative, or forward.
   void (*go_page)(int32_t page, int32_t offset);
   // Whether the page's history has an entry `offset` away.
@@ -59,8 +65,8 @@ typedef struct {
   void (*load_page)(int32_t page, const char* url);
   // Gives the page the keyboard.
   void (*focus_page)(int32_t page);
-  // Moves the page's tab to the end of the window's tabs, its active tab if it was its own
-  // window's: the page then reports it opened there.
+  // Moves the page's tab to the end of the window's tabs of its profile, its active tab if it was
+  // its own window's: the page then reports it opened there.
   void (*move_page)(int32_t page, int32_t window);
   // Cancels the download, as its state then reports.
   void (*cancel_download)(uint32_t download);
@@ -92,24 +98,23 @@ typedef struct {
   // Mutes the page, or gives it its sound back, as Chrome's tab speaker does: it stays so as it
   // navigates. A tab whose contents Chrome replaces, as it discards one, is unmuted.
   void (*mute_page)(int32_t page, bool muted);
-  // Adds pages imported from another browser to the history of the window's profile: `json`, a
-  // list of {"url", "title", "visits", "last"}, the last visit in milliseconds since the Unix
-  // epoch.
-  void (*import_history)(int32_t window, const char* json);
-  // Whether the extension `id` is installed in the window's profile, enabled or not.
-  bool (*has_extension)(int32_t window, const char* id);
-  // Installs the extension `id` from the Chrome Web Store into the window's profile, without
-  // Chrome's prompt or bubble: an import found it and the user picked it (decision 0008).
-  void (*install_extension)(int32_t window, const char* id);
-  // Adds cookies imported from another browser to the window's profile, but those it has (same
+  // Adds pages imported from another browser to the profile's history: `json`, a list of {"url",
+  // "title", "visits", "last"}, the last visit in milliseconds since the Unix epoch.
+  void (*import_history)(const char* profile, const char* json);
+  // Whether the extension `id` is installed in the profile, enabled or not.
+  bool (*has_extension)(const char* profile, const char* id);
+  // Installs the extension `id` from the Chrome Web Store into the profile, without Chrome's
+  // prompt or bubble: an import found it and the user picked it (decision 0008).
+  void (*install_extension)(const char* profile, const char* id);
+  // Adds cookies imported from another browser to the profile, but those it has (same
   // name, domain and path): `json`, a list of {"host", "name", "value", "path", "creation",
   // "last_access", "expires" (null for a session cookie), "secure", "http_only", "same_site",
   // "priority"}, as Chromium stores them, times in microseconds since 1601. Secret: never logged.
-  void (*import_cookies)(int32_t window, const char* json);
-  // Adds passwords imported from another browser to the window's profile's store, but those it
-  // has for the same site and user name: `json`, a list of {"url", "username", "password"}.
-  // Secret: never logged.
-  void (*import_passwords)(int32_t window, const char* json);
+  void (*import_cookies)(const char* profile, const char* json);
+  // Adds passwords imported from another browser to the profile's store, but those it has for the
+  // same site and user name: `json`, a list of {"url", "username", "password"}. Secret: never
+  // logged.
+  void (*import_passwords)(const char* profile, const char* json);
   // Opens a new window of the window's profile, as Chrome's New Window does.
   void (*open_window)(int32_t window);
   // Shows the developer tools of the page the window shows, or closes them, as Chrome's menu does.
@@ -122,9 +127,9 @@ typedef struct {
   // Sets the settings Chrome applies itself: whether it warns before quitting, and whether its
   // Memory Saver unloads the tabs left aside.
   void (*apply_settings)(bool warn, bool suspend);
-  // Adds `site`, a URL filter, to those whose tabs the window's profile keeps loaded, or takes it
-  // away.
-  void (*keep_awake)(int32_t window, const char* site, bool on);
+  // Adds `site`, a URL filter, to those whose tabs the profile keeps loaded, or takes it away. A
+  // profile Chrome has not loaded is left as it is.
+  void (*keep_awake)(const char* profile, const char* site, bool on);
   // The web pages the window's profile visited, or a Little Arbalete window's, whose address or title holds `text`, ignoring case, the
   // `count` most visited: a list of {"url", "title", "visits", "last"}, as `import_history` takes.
   void (*find_history)(int32_t window,
@@ -135,6 +140,12 @@ typedef struct {
   // The page's own history, at once: a list of {"url", "title", "offset"} in order, each entry's
   // place from the current one, as `go_page` takes.
   void (*page_history)(int32_t page, ArbaleteHistoryAnswer answer, void* context);
+  // Where the profile's downloads go, Chrome's Downloads folder if `folder` is empty, and whether
+  // they ask where each time; Save Link As… and Save Image As… start from there. A profile Chrome
+  // has not loaded is left as it is.
+  void (*set_download_folder)(const char* profile, const char* folder, bool ask);
+  // Deletes the profile, its tabs closed and its data gone: never "Default", Chrome's first one.
+  void (*delete_profile)(const char* profile);
 } ArbaleteEngine;
 
 // What Chromium calls in the app.
@@ -151,10 +162,10 @@ void arbalete_engine_window_closed(int32_t window);
 // reopening a tab. False if the app does not drive the window, whose keys stay Chrome's.
 bool arbalete_engine_window_command(int32_t window, const char* command);
 
-// The page shows in the window: it opened there, or moved there from another window. `opener`
-// is the page that opened it, 0 for none.
-void arbalete_engine_page_opened(int32_t window, int32_t page, int32_t opener);
-// The page became its window's active tab.
+// The page shows in the window, in its profile's tabs: it opened there, or moved there from another
+// window. `opener` is the page that opened it, 0 for none; `profile`, its profile's folder.
+void arbalete_engine_page_opened(int32_t window, int32_t page, int32_t opener, const char* profile);
+// The page became its window's active tab, in the profile the window shows.
 void arbalete_engine_page_activated(int32_t window, int32_t page);
 void arbalete_engine_page_title_changed(int32_t page, const char* title);
 // The page's primary frame committed a navigation to `url`.
