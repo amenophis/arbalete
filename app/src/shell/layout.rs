@@ -453,9 +453,9 @@ fn place_native_sidebar() {
         _ if page_full_screen() => None,
         SidebarMode::Shown => Some(Rect {
             x: 0,
-            y: 0,
+            y: super::BANNER_HEIGHT,
             width: docked_width(),
-            height: size.height,
+            height: size.height - super::BANNER_HEIGHT,
         }),
         SidebarMode::Hidden => None,
         SidebarMode::Revealed | SidebarMode::Floating => Some(reveal.bounds()),
@@ -655,7 +655,7 @@ mod tests {
         };
         let to = SidebarMode::Hidden.layout(&SIZE).card;
         assert_eq!(rect(&lerp_rect(&from, &to, 0.0)), rect(&from));
-        assert_eq!(rect(&lerp_rect(&from, &to, 0.5)), (140, 10, 851, 581));
+        assert_eq!(rect(&lerp_rect(&from, &to, 0.5)), (140, 30, 851, 561));
         assert_eq!(rect(&lerp_rect(&from, &to, 1.0)), rect(&to));
     }
 }

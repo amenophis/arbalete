@@ -693,14 +693,14 @@ let windowLightsSize = NSSize(
 @MainActor
 func centerWindowButtons(
     _ window: NSWindow, height: CGFloat = windowButtonsCenter * 2,
-    leading: CGFloat = windowButtonsLeading
+    leading: CGFloat = windowButtonsLeading, top: CGFloat = 0
 ) {
     guard !window.styleMask.contains(.fullScreen),
         let close = window.standardWindowButton(.closeButton), let bar = close.superview,
         let container = bar.superview
     else { return }
     let frame = NSRect(
-        x: container.frame.minX, y: window.frame.height - height, width: container.frame.width,
+        x: container.frame.minX, y: window.frame.height - top - height, width: container.frame.width,
         height: height)
     if container.frame != frame { container.frame = frame }
     if bar.frame != container.bounds { bar.frame = container.bounds }
@@ -758,7 +758,7 @@ final class NativeWindow {
         window.isOpaque = false
         window.backgroundColor = .clear
         window.titlebarAppearsTransparent = true
-        centerWindowButtons(window)
+        centerWindowButtons(window, top: bannerHeight)
         // AppKit lays the buttons out again as the window changes.
         observers = [
             NSWindow.didResizeNotification, NSWindow.didEndLiveResizeNotification,
@@ -766,7 +766,7 @@ final class NativeWindow {
         ].map {
             NotificationCenter.default.addObserver(forName: $0, object: window, queue: .main) {
                 [weak window] _ in
-                MainActor.assumeIsolated { window.map { centerWindowButtons($0) } }
+                MainActor.assumeIsolated { window.map { centerWindowButtons($0, top: bannerHeight) } }
             }
         }
         // It puts them back in its own places too, out of the sidebar's row: as the appearance
@@ -780,7 +780,7 @@ final class NativeWindow {
                     NotificationCenter.default.addObserver(
                         forName: NSView.frameDidChangeNotification, object: view, queue: nil
                     ) { [weak window] _ in
-                        MainActor.assumeIsolated { window.map { centerWindowButtons($0) } }
+                        MainActor.assumeIsolated { window.map { centerWindowButtons($0, top: bannerHeight) } }
                     })
             }
         }
@@ -794,6 +794,8 @@ final class NativeWindow {
                     _ in MainActor.assumeIsolated { app.fullScreen = full }
                 })
         }
+        // Like the card and the sidebar, below it (FarewellBanner).
+        mountFarewellBanner(in: window, model: app)
         backdrop = Backdrop(content: content, model: app)
         sidebar = SidebarHost(window: window, model: app)
         let bar = CommandBar(app: app)
