@@ -1,9 +1,14 @@
+> [!CAUTION]
+> ### Arbalete has ended
+> It is no longer developed: its last release gets no more updates or security fixes.
+> **Please move to another browser:** find one on [byearc.com](https://byearc.com).
+
 # Arbalete
 
 A cross-platform browser inspired by Arc: vertical sidebar, Spaces, profiles and link routing.
 Built with Rust on Chromium, with a native SwiftUI interface on macOS.
 
-> **Status:** early development, preview builds for macOS. Website: [arbalete.co](https://arbalete.co).
+Website: [arbalete.co](https://arbalete.co).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/hero-dark.webp">
