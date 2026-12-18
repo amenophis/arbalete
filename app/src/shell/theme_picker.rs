@@ -46,12 +46,14 @@ pub(super) fn place_theme_picker() {
         return;
     }
     let card = win().sidebar_mode.get().layout(&size).card;
-    let height = THEME_SIZE.height.min(size.height - 2 * CARD_MARGIN);
+    // Below the banner across the window's top.
+    let top = super::BANNER_HEIGHT + CARD_MARGIN;
+    let height = THEME_SIZE.height.min(size.height - top - CARD_MARGIN);
     let lowest = size.height - height - 2 * CARD_MARGIN;
     let y = win()
         .theme_at
         .get()
-        .map_or(lowest, |at| (at - height / 2).clamp(CARD_MARGIN, lowest));
+        .map_or(lowest, |at| (at - height / 2).max(top).min(lowest));
     let x = match win().theme_beside.get() {
         Some((_, right)) if right + THEME_GAP + THEME_SIZE.width <= size.width - CARD_MARGIN => {
             right + THEME_GAP

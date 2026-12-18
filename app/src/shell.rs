@@ -152,6 +152,10 @@ const LIBRARY_WIDTH: i32 = SIDEBAR_WIDTH + 180;
 /// colors the sidebar sends (Command::WindowColors).
 const CARD_MARGIN: i32 = 10;
 
+/// The banner across the top of the window telling this release is Arbalete's last
+/// (FarewellBanner in app/macos/Window.swift): the card and the sidebar stand below it.
+pub(crate) const BANNER_HEIGHT: i32 = 40;
+
 /// The strip along the window's left edge that reveals the hidden sidebar when the pointer
 /// reaches it. Views cannot be transparent, so it shows the sidebar's background.
 const EDGE_WIDTH: i32 = 4;
@@ -618,30 +622,32 @@ impl SidebarMode {
             SidebarMode::Floating => sidebar_width(),
             SidebarMode::Hidden | SidebarMode::Revealed => margin,
         };
+        // Below the banner, but a page in full screen covers it.
+        let top = if page_full_screen() { 0 } else { BANNER_HEIGHT };
         let card = Rect {
             x: left,
-            y: margin,
+            y: top + margin,
             width: size.width - left - margin,
-            height: size.height - 2 * margin,
+            height: size.height - top - 2 * margin,
         };
         let reveal = match self {
             SidebarMode::Shown => Rect {
                 x: 0,
-                y: 0,
+                y: top,
                 width: sidebar_width(),
-                height: size.height,
+                height: size.height - top,
             },
             SidebarMode::Hidden => Rect {
                 x: 0,
-                y: 0,
+                y: top,
                 width: EDGE_WIDTH,
-                height: size.height,
+                height: size.height - top,
             },
             SidebarMode::Revealed | SidebarMode::Floating => Rect {
                 x: FLOAT_INSET,
-                y: FLOAT_INSET,
+                y: top + FLOAT_INSET,
                 width: sidebar_width(),
-                height: size.height - 2 * FLOAT_INSET,
+                height: size.height - top - 2 * FLOAT_INSET,
             },
         };
         Layout { card, reveal }
@@ -1029,8 +1035,8 @@ pub(crate) fn ui_file_path(url: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CARD_MARGIN, EDGE_WIDTH, FLOAT_INSET, LIBRARY_WIDTH, Rect, SIDEBAR_WIDTH, SidebarMode,
-        Size, UiState, site, win,
+        BANNER_HEIGHT, CARD_MARGIN, EDGE_WIDTH, FLOAT_INSET, LIBRARY_WIDTH, Rect, SIDEBAR_WIDTH,
+        SidebarMode, Size, UiState, site, win,
     };
 
     #[test]
@@ -1079,12 +1085,17 @@ mod tests {
 
     #[test]
     fn the_card_keeps_its_margin_on_all_sides_without_the_sidebar() {
-        let m = CARD_MARGIN;
-        let card = (m, m, 1000 - 2 * m, 600 - 2 * m);
+        let (m, t) = (CARD_MARGIN, BANNER_HEIGHT);
+        let card = (m, t + m, 1000 - 2 * m, 600 - t - 2 * m);
         assert_eq!(rect(&SidebarMode::Hidden.layout(&SIZE).card), card);
         // The revealed sidebar floats above the page without resizing it.
         assert_eq!(rect(&SidebarMode::Revealed.layout(&SIZE).card), card);
-        let docked = (SIDEBAR_WIDTH, m, 1000 - SIDEBAR_WIDTH - m, 600 - 2 * m);
+        let docked = (
+            SIDEBAR_WIDTH,
+            t + m,
+            1000 - SIDEBAR_WIDTH - m,
+            600 - t - 2 * m,
+        );
         assert_eq!(rect(&SidebarMode::Shown.layout(&SIZE).card), docked);
         // An empty Space's panel stays where it is while the sidebar floats beside it.
         assert_eq!(rect(&SidebarMode::Floating.layout(&SIZE).card), docked);
@@ -1092,31 +1103,36 @@ mod tests {
 
     #[test]
     fn the_card_rests_beside_the_wider_library_while_the_sidebar_is_docked() {
-        let m = CARD_MARGIN;
+        let (m, t) = (CARD_MARGIN, BANNER_HEIGHT);
         win().library.set(true);
         let docked = rect(&SidebarMode::Shown.layout(&SIZE).card);
         let hidden = rect(&SidebarMode::Hidden.layout(&SIZE).card);
         win().library.set(false);
         assert_eq!(
             docked,
-            (LIBRARY_WIDTH, m, 1000 - LIBRARY_WIDTH - m, 600 - 2 * m)
+            (
+                LIBRARY_WIDTH,
+                t + m,
+                1000 - LIBRARY_WIDTH - m,
+                600 - t - 2 * m
+            )
         );
         // Hidden, the sidebar leaves the card its margins whatever it shows.
-        assert_eq!(hidden, (m, m, 1000 - 2 * m, 600 - 2 * m));
+        assert_eq!(hidden, (m, t + m, 1000 - 2 * m, 600 - t - 2 * m));
     }
 
     #[test]
     fn the_floating_sidebar_is_inset_from_the_window_edges() {
-        let i = FLOAT_INSET;
-        let floating = (i, i, SIDEBAR_WIDTH, 600 - 2 * i);
+        let (i, t) = (FLOAT_INSET, BANNER_HEIGHT);
+        let floating = (i, t + i, SIDEBAR_WIDTH, 600 - t - 2 * i);
         assert_eq!(rect(&SidebarMode::Revealed.layout(&SIZE).reveal), floating);
         assert_eq!(rect(&SidebarMode::Floating.layout(&SIZE).reveal), floating);
         assert_eq!(
             rect(&SidebarMode::Hidden.layout(&SIZE).reveal),
-            (0, 0, EDGE_WIDTH, 600)
+            (0, t, EDGE_WIDTH, 600 - t)
         );
         // It docks into the docked sidebar's place.
-        let docked = (0, 0, SIDEBAR_WIDTH, 600);
+        let docked = (0, t, SIDEBAR_WIDTH, 600 - t);
         assert_eq!(rect(&SidebarMode::Shown.layout(&SIZE).reveal), docked);
     }
 

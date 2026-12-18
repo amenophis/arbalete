@@ -635,3 +635,61 @@ final class WindowDrag: NSView {
         }
     }
 }
+
+/// The banner's height (BANNER_HEIGHT in app/src/shell.rs).
+let bannerHeight: CGFloat = 40
+
+/// The banner's colors: a soft amber, like macOS's warnings, and a dark brown on it.
+private let bannerAmber = Color(red: 0xFA / 255, green: 0xEE / 255, blue: 0xDA / 255)
+private let bannerBrown = Color(red: 0x63 / 255, green: 0x38 / 255, blue: 0x06 / 255)
+
+/// Across the window's top, above everything else: this release is Arbalete's last, and it
+/// points to byearc.com to pick another browser. The app lays the card and the sidebar out
+/// below it.
+struct FarewellBanner: View {
+    let model: AppModel
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+            Text(
+                "This is Arbalete’s last release: it will get no more updates or security fixes. Please move to another browser."
+            )
+            .lineLimit(1)
+            .truncationMode(.tail)
+            Spacer(minLength: 8)
+            Button { model.run("open", "https://byearc.com") } label: {
+                Text("Find Another Browser")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(bannerAmber)
+                    .padding(.horizontal, 12)
+                    .frame(height: 26)
+                    .background(Capsule().fill(bannerBrown))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .font(.system(size: 13, weight: .medium))
+        .foregroundStyle(bannerBrown)
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            ZStack {
+                bannerAmber
+                // It moves the window, as a title bar would.
+                WindowDragArea(doubleClicks: true)
+            }
+        }
+    }
+}
+
+/// Puts the farewell banner across the top of the main window `window`, above its views.
+@MainActor func mountFarewellBanner(in window: NSWindow, model: AppModel) {
+    guard let frame = window.contentView?.superview else { return }
+    let banner = NSHostingView(rootView: FarewellBanner(model: model))
+    banner.frame = NSRect(
+        x: 0, y: frame.isFlipped ? 0 : frame.bounds.height - bannerHeight,
+        width: frame.bounds.width, height: bannerHeight)
+    banner.autoresizingMask = [.width, frame.isFlipped ? .maxYMargin : .minYMargin]
+    frame.addSubview(banner, positioned: .above, relativeTo: nil)
+}

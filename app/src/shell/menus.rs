@@ -123,11 +123,12 @@ fn sidebar_point(
 ) -> Option<(SidebarView, f64, f64)> {
     let (view, rect) = match mode {
         SidebarMode::Shown => {
+            // Below the banner across the window's top.
             let rect = Rect {
                 x: 0,
-                y: 0,
+                y: super::BANNER_HEIGHT,
                 width: docked_width(),
-                height: size.height,
+                height: size.height - super::BANNER_HEIGHT,
             };
             (SidebarView::Docked, rect)
         }
@@ -260,29 +261,31 @@ mod tests {
     fn finds_the_sidebar_under_a_point_in_its_own_coordinates() {
         use super::{SidebarView, sidebar_point};
         let at = |mode, x, y| sidebar_point(mode, &SIZE, x, y);
+        let t = f64::from(super::super::BANNER_HEIGHT);
         assert_eq!(
             at(SidebarMode::Shown, 10.0, 300.0),
-            Some((SidebarView::Docked, 10.0, 300.0))
+            Some((SidebarView::Docked, 10.0, 300.0 - t))
         );
+        assert_eq!(at(SidebarMode::Shown, 10.0, 20.0), None);
         assert_eq!(at(SidebarMode::Shown, 270.0, 300.0), None);
         let inset = f64::from(FLOAT_INSET);
         for mode in [SidebarMode::Revealed, SidebarMode::Floating] {
             assert_eq!(
                 at(mode, 10.0, 300.0),
-                Some((SidebarView::Revealed, 10.0 - inset, 300.0 - inset))
+                Some((SidebarView::Revealed, 10.0 - inset, 300.0 - t - inset))
             );
             assert_eq!(at(mode, 2.0, 300.0), None);
             assert_eq!(at(mode, 270.0, 300.0), None);
         }
         assert_eq!(
             at(SidebarMode::Hidden, 2.0, 300.0),
-            Some((SidebarView::Revealed, 2.0, 300.0))
+            Some((SidebarView::Revealed, 2.0, 300.0 - t))
         );
         assert_eq!(at(SidebarMode::Hidden, 10.0, 300.0), None);
         win().library.set(true);
         assert_eq!(
             at(SidebarMode::Shown, 400.0, 300.0),
-            Some((SidebarView::Docked, 400.0, 300.0))
+            Some((SidebarView::Docked, 400.0, 300.0 - t))
         );
         win().library.set(false);
     }
