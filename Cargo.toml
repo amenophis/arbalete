@@ -2,13 +2,14 @@
 resolver = "3"
 members = ["app", "crates/arbalete-core"]
 
-# The one place CEF's version is set: the mise tasks (.config/mise.toml) and the workflows' CEF
-# cache read it from here, so the bindings, the CEF they download and the bundling tool move together.
+# The cef crate: its Rust bindings and the bundling tool. Pinned per Chromium major: its bindings fit
+# every CEF build of its branch, and .github/workflows/cef-crate.yml moves it with a new major.
 [workspace.dependencies]
 cef = "=156.7.0"
 
-# Which of amenophis/cef-codecs' builds of that CEF to take: its release, cef-<CEF>-codecs.<revision>.
-# Renovate proposes each new one, and .github/workflows/cef-crate.yml moves the crate above along.
+# The one place CEF's version is set: which of amenophis/cef-codecs' builds to take, its release
+# cef-<CEF>-codecs.<revision>, on the crate's major. The mise tasks (.config/mise.toml) and the
+# workflows' CEF cache read it from here. Renovate proposes each new one.
 [workspace.metadata]
 cef-codecs = "cef-156.0.31-codecs.12"
 

@@ -33,7 +33,7 @@
       "semanticCommitScope": null
     },
     {
-      "description": "The cef crate follows amenophis/cef-codecs' release (above), never on its own.",
+      "description": "The cef crate follows amenophis/cef-codecs' release (below) to a new major, never on its own.",
       "matchManagers": [
         "cargo"
       ],
@@ -61,7 +61,7 @@
   ],
   "customManagers": [
     {
-      "description": "The CEF build Arbalete takes: a release of amenophis/cef-codecs, named in Cargo.toml. Proposed only once released there; .github/workflows/cef-crate.yml then moves the cef crate along.",
+      "description": "The CEF build Arbalete takes: a release of amenophis/cef-codecs, named in Cargo.toml. Proposed only once released there; on a new major, .github/workflows/cef-crate.yml then moves the cef crate along.",
       "customType": "regex",
       "managerFilePatterns": [
         "/^Cargo\\.toml$/"
