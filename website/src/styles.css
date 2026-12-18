@@ -95,6 +95,12 @@ a:focus-visible, summary:focus-visible {
 
 .wrap { position: relative; max-width: 1160px; margin: 0 auto; padding-left: 24px; padding-right: 24px; }
 
+/* Farewell banner: a soft amber, like macOS's warnings, as in the app */
+
+.farewell { position: relative; z-index: 2; padding: 12px 24px; text-align: center; font-size: 15px; line-height: 1.5; background: #faeeda; color: #633806; }
+.farewell a { color: #633806; font-weight: 600; text-decoration: underline; }
+.farewell a:hover { color: #412402; }
+
 /* Header */
 
 .site-header { padding-top: 22px; padding-bottom: 22px; display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
