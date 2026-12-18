@@ -55,6 +55,9 @@ mod settings;
 mod settings_ui;
 mod sidebar_mode;
 mod sidebar_state;
+mod spaces;
+#[path = "chrome/spaces_ui.rs"]
+mod spaces_ui;
 #[path = "chrome/tabs.rs"]
 mod tabs;
 #[path = "chrome/ui.rs"]

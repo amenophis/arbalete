@@ -1701,17 +1701,6 @@ pub fn open_in_app(url: &str) {
     }
 }
 
-/// How far down the main window the pointer is, in points, if over it.
-pub fn pointer_y() -> Option<i32> {
-    let mtm = MainThreadMarker::new()?;
-    let window = NSApplication::sharedApplication(mtm).mainWindow()?;
-    let point = window.mouseLocationOutsideOfEventStream();
-    let height = window.frame().size.height;
-    (0.0..=height)
-        .contains(&point.y)
-        .then_some((height - point.y) as i32)
-}
-
 /// Whether a mouse button is down, as while a click gives a page the focus.
 pub fn mouse_down() -> bool {
     NSEvent::pressedMouseButtons() != 0

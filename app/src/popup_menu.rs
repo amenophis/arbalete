@@ -62,6 +62,17 @@ pub fn pop_up(entries: Vec<Entry>, perform: fn(Action)) {
     menu.popUpMenuPositioningItem_atLocation_inView(None, NSEvent::mouseLocation(), None);
 }
 
+/// How far down the main window the pointer is, in points, if over it.
+pub fn pointer_y() -> Option<i32> {
+    let mtm = MainThreadMarker::new()?;
+    let window = NSApplication::sharedApplication(mtm).mainWindow()?;
+    let point = window.mouseLocationOutsideOfEventStream();
+    let height = window.frame().size.height;
+    (0.0..=height)
+        .contains(&point.y)
+        .then_some((height - point.y) as i32)
+}
+
 fn native_menu(
     mtm: MainThreadMarker,
     entries: Vec<Entry>,

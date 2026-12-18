@@ -5,46 +5,59 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// Under the window's views, which leave it showing where they are transparent: the desktop
-/// blurred through the window, tinted by the displayed Space's theme.
-@MainActor
-final class Backdrop {
-    private let effect: NSVisualEffectView
-    private var activity: [NSObjectProtocol] = []
+/// The desktop blurred through the window, tinted by the displayed Space's theme.
+class BackdropView: NSVisualEffectView {
+    let model: AppModel
 
-    init(content: NSView, model: AppModel) {
-        effect = NSVisualEffectView(frame: content.frame)
+    init(frame: NSRect, model: AppModel) {
+        self.model = model
+        super.init(frame: frame)
         // Like Arc's: a dark or light blur as the theme's appearance is, behind the window.
-        effect.blendingMode = .behindWindow
-        // Like Arc's, the blur falls flat while another app is in front: by the app's own state,
-        // which its panels taking the keyboard do not muddle.
-        effect.state = NSApp.isActive ? .active : .inactive
-        effect.isEmphasized = true
-        effect.autoresizingMask = [.width, .height]
-        let tint = NSHostingView(rootView: BackdropTint(model: model))
-        tint.frame = effect.bounds
-        tint.autoresizingMask = [.width, .height]
-        effect.addSubview(tint)
-        content.superview?.addSubview(effect, positioned: .below, relativeTo: content)
-        activity = [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification]
-            .map {
-                NotificationCenter.default.addObserver(forName: $0, object: nil, queue: .main) {
-                    [effect, weak content] _ in
-                    MainActor.assumeIsolated {
-                        effect.state = NSApp.isActive ? .active : .inactive
-                        model.active = NSApp.isActive
-                        // Told once, by the window in front: a command makes its window the one
-                        // the next ones are about, and every window telling, the last one would
-                        // take ⌘T from the window in front.
-                        if NSApp.isActive && content?.window?.isMainWindow == true {
-                            model.run("activated")
-                        }
-                    }
-                }
-            }
+        blendingMode = .behindWindow
         // Like Arc's, a theme's colors lie over a light blur, whatever the appearance; without
         // colors, in the dark, a dark blur fades in over it (PagingTint).
-        effect.material = .light
+        material = .light
+        isEmphasized = true
+        autoresizingMask = [.width, .height]
+        let tint = NSHostingView(rootView: BackdropTint(model: model))
+        tint.frame = bounds
+        tint.autoresizingMask = [.width, .height]
+        addSubview(tint)
+        follow()
+        for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(follow), name: name, object: nil)
+        }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    /// Like Arc's, the blur falls flat while another app is in front: by the app's own state,
+    /// which its panels taking the keyboard do not muddle.
+    @objc private func follow() {
+        state = NSApp.isActive ? .active : .inactive
+        if model.active != NSApp.isActive { model.active = NSApp.isActive }
+    }
+}
+
+/// Under the window's views, which leave it showing where they are transparent.
+@MainActor
+final class Backdrop {
+    private let activity: NSObjectProtocol
+
+    init(content: NSView, model: AppModel) {
+        let view = BackdropView(frame: content.frame, model: model)
+        content.superview?.addSubview(view, positioned: .below, relativeTo: content)
+        activity = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak content] _ in
+            MainActor.assumeIsolated {
+                // Told once, by the window in front: a command makes its window the one the next
+                // ones are about, and every window telling, the last one would take ⌘T from the
+                // window in front.
+                if content?.window?.isMainWindow == true { model.run("activated") }
+            }
+        }
     }
 }
 
@@ -322,9 +335,11 @@ final class SidebarHost {
         // Like Arc's, read in its code: the theme's color, half seen.
         resize.tint = { NSColor(model.themeColor) }
         // Once the state changed, the displayed Space's: its publisher tells before.
-        watch = model.$state.receive(on: DispatchQueue.main).sink { [container] _ in
-            container.appearance = NSAppearance(
-                named: isDark(model.space?.theme) ? .darkAqua : .aqua)
+        watch = model.$state.receive(on: DispatchQueue.main).sink { [container, host] _ in
+            let appearance = NSAppearance(named: isDark(model.space?.theme) ? .darkAqua : .aqua)
+            container.appearance = appearance
+            // Out of it while an engine docks it.
+            host.appearance = appearance
         }
         if docked != nil { return }
         // Right clicks never reach the views under the pointer that want them, the rows and

@@ -748,8 +748,7 @@ final class NativeWindow {
     private(set) weak var window: NSWindow?
     /// Closes the Command Bar on a click out of it (closeCommandBar).
     private var clicks: Any?
-    /// Gives the panels the displayed Space's appearance as it changes.
-    private var appearance: AnyCancellable?
+    private let appearance: SpaceAppearance
 
     init(window: NSWindow, content: NSView, app: AppModel) {
         model = app
@@ -832,14 +831,7 @@ final class NativeWindow {
         boostEditor = BoostEditorModel(in: window, app: app)
         let picker = ThemePickerModel(app: app)
         themePicker = picker
-        let themeSurface = Surface(in: window, radius: 20, material: .hudWindow) {
-            ThemePickerView(picker: picker)
-        }
-        // Like Arc's, a clean panel's edge rather than a translucent line over the colors.
-        themeSurface.panelEdge()
-        themeSurface.takesKeyboard = true
-        themeSurface.resigned = { app.run("hide-theme-picker") }
-        surfaces["theme"] = themeSurface
+        surfaces["theme"] = themePickerSurface(for: picker, in: window)
         let permission = PermissionPrompt(app: app)
         permissionPrompt = permission
         let permissionSurface = Surface(in: window, radius: 14) { PermissionView(prompt: permission) }
@@ -876,30 +868,7 @@ final class NativeWindow {
         let viewer = MediaViewer(in: window, model: app)
         self.viewer = viewer
         app.viewingChanged = { [weak viewer] in viewer?.update() }
-        // Like Arc's, the Command Bar and the other panels are light or dark as the displayed
-        // Space's appearance forces, and as the system is in automatic appearance, whatever the
-        // Space's colors, which only decide the sidebar's (isDark). The system's changing
-        // republishes the state (AppModel).
-        var asked: String?
-        appearance = app.$state.receive(on: DispatchQueue.main).sink { [weak self] _ in
-            guard let self else { return }
-            let mode = app.space?.theme.mode ?? "auto"
-            let dark = mode == "auto" ? systemDark() : mode == "dark"
-            let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            self.surfaces.values.forEach { $0.appearance = appearance }
-            // The focused window's Space decides, or, the app in the background, the last one to
-            // change. Only a change of its own mode counts there: answering the republish the
-            // appearance's changing causes, every window would take its turn, endlessly.
-            let changed = pageMode(of: app) != asked
-            asked = pageMode(of: app)
-            if self.window?.isKeyWindow == true || (NSApp.keyWindow == nil && changed) {
-                showPages(of: app)
-            }
-        }
-        observers.append(
-            NotificationCenter.default.addObserver(
-                forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main
-            ) { _ in MainActor.assumeIsolated { showPages(of: app) } })
+        appearance = SpaceAppearance(model: app, window: window, surfaces: Array(surfaces.values))
     }
 
     /// Closes its panels, the window they belong to closing.

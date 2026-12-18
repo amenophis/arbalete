@@ -79,64 +79,30 @@ pub(super) fn create_profile(name: &str, spaces: &[SpaceId]) {
     }
 }
 
-/// Creates a Space in the displayed Space's profile and shows it, with `tabs`, or folders, moved
-/// into it, the first tab selected. Like a rename, a blank title from the UI is ignored, and like a selection,
-/// unknown tabs.
+/// Creates a Space to fill in and shows it (spaces::create).
 pub(super) fn create_space(title: &str, emoji: &str, color: Color, tabs: &[NodeId]) {
-    let created = update_sidebar(|sidebar| {
-        let displayed = sidebar.displayed();
-        let (profile, current) = (displayed.profile, displayed.id);
-        let space = sidebar.create_draft_space(title, profile)?;
-        // Like Arc's, right after the Space it was created from.
-        if let Some(index) = sidebar.spaces().iter().position(|s| s.id == current) {
-            sidebar.move_space(space, index + 1)?;
-        }
-        sidebar.set_space_emoji(space, emoji)?;
-        sidebar.set_space_theme(space, color.into())?;
-        // Like Arc's, pinned tabs stay pinned there. The first tab moved is selected; a folder
-        // is not a tab to select.
-        if let Ok(moved) = sidebar.move_all_to_space(tabs, space) {
-            let _ = moved
-                .into_iter()
-                .any(|id| sidebar.select(space, id).is_ok());
-        }
-        Ok::<_, arbalete_core::sidebar::Error>(())
-    });
+    let created =
+        update_sidebar(|sidebar| crate::spaces::create(sidebar, title, emoji, color, tabs));
     if created.is_ok() {
         show_selected();
     }
 }
 
-/// Gives a Space the icon of the site at `address`: the icon of a tab of its profile at that
-/// address, else the one Chromium found for the page or its site, cached. An address without an
-/// icon leaves the Space's as it is.
+/// Gives a Space the icon of the site at `address`. An address without one leaves the Space's as
+/// it is.
 pub(super) fn set_space_site(space: SpaceId, address: &str) {
-    let address = address.trim();
-    if address.is_empty() {
+    let Some(url) = crate::spaces::site_url(address) else {
         return;
+    };
+    let icon = STATE.with_borrow(|state| crate::spaces::tab_icon(&state.sidebar, space, &url));
+    let icon = icon.or_else(|| {
+        let profile = STATE.with_borrow(|state| state.sidebar.profile_of_space(space))?;
+        let dir = profile_dir(profile);
+        crate::spaces::page_icon(&dir, &dir, &url)
+    });
+    if let Some(icon) = icon {
+        let _ = update_sidebar(|sidebar| sidebar.set_space_emoji(space, &icon));
     }
-    let url = if address.contains("://") {
-        address.to_string()
-    } else {
-        format!("https://{address}")
-    };
-    let Some((profile, tab_icon)) = STATE.with_borrow(|state| {
-        let sidebar = &state.sidebar;
-        let profile = sidebar.profile_of_space(space)?;
-        let tab_icon = sidebar
-            .tabs()
-            .find(|&(id, tab)| tab.url == url && sidebar.profile_of(id) == Some(profile))
-            .and_then(|(_, tab)| tab.favicon.clone());
-        Some((profile, tab_icon))
-    }) else {
-        return;
-    };
-    let dir = profile_dir(profile);
-    let Some(source) = tab_icon.or_else(|| favicon::of_page(&dir, &favicon::chromium(&dir)?, &url))
-    else {
-        return;
-    };
-    let _ = update_sidebar(|sidebar| sidebar.set_space_emoji(space, &format!("site:{source}")));
 }
 
 /// Gives a Space an image as its icon, cached in its profile. The file of the image it showed
